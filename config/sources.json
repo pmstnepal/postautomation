@@ -10,7 +10,8 @@
             "link_selector": "h2 a",
             "image_selector": "img",
             "date_selector": ".date",
-            "content_selector": ".content"
+            "content_selector": ".content",
+            "trust_tier": 1
         },
         {
             "name": "ekantipur",
@@ -22,7 +23,8 @@
             "link_selector": "h2 a",
             "image_selector": "img",
             "date_selector": ".time",
-            "content_selector": ".description"
+            "content_selector": ".description",
+            "trust_tier": 1
         },
         {
             "name": "thehimalayantimes",
@@ -34,7 +36,8 @@
             "link_selector": "h3 a",
             "image_selector": "img",
             "date_selector": ".entry-date",
-            "content_selector": ".entry-summary"
+            "content_selector": ".entry-summary",
+            "trust_tier": 1
         },
         {
             "name": "ratopati",
@@ -46,7 +49,8 @@
             "link_selector": "h2 a",
             "image_selector": "img",
             "date_selector": ".published-date",
-            "content_selector": ".excerpt"
+            "content_selector": ".excerpt",
+            "trust_tier": 2
         },
         {
             "name": "setopati",
@@ -58,7 +62,8 @@
             "link_selector": "h2 a",
             "image_selector": "img",
             "date_selector": ".date-time",
-            "content_selector": ".content-excerpt"
+            "content_selector": ".content-excerpt",
+            "trust_tier": 2
         }
     ],
     "video_sources": [
@@ -69,21 +74,41 @@
                 "UC7JG9zKZL5p6L6I4M8N7Q9Q",
                 "UC8H7L0N9O1P2Q3R4S5T6U7V"
             ],
-            "keywords": ["nepali entertainment", "nepali music", "nepali movie", "nepali comedy"],
+            "keywords": [
+                "nepali entertainment",
+                "nepali music",
+                "nepali movie",
+                "nepali comedy"
+            ],
             "region": "NP",
             "max_results": 20
         }
     ],
     "video_filters": {
         "language_filter": {
-            "priority_keywords": ["nepal", "nepali", "नेपाल", "नेपाली"],
-            "exclude_keywords": ["hindi", "bhojpuri", "bollywood", "भोजपुरी", "हिन्दी"],
+            "priority_keywords": [
+                "nepal",
+                "nepali",
+                "नेपाल",
+                "नेपाली"
+            ],
+            "exclude_keywords": [
+                "hindi",
+                "bhojpuri",
+                "bollywood",
+                "भोजपुरी",
+                "हिन्दी"
+            ],
             "check_country": true,
             "check_language_tag": true
         },
         "video_types": {
             "trailer": {
-                "keywords": ["trailer", "teaser", "official trailer"],
+                "keywords": [
+                    "trailer",
+                    "teaser",
+                    "official trailer"
+                ],
                 "ranking": {
                     "recent_popular_count": 3,
                     "recent_window_months": 3,
@@ -92,7 +117,14 @@
                 }
             },
             "music_video": {
-                "keywords": ["song", "music video", "lyrical video", "audio", "official video", "lyrics"]
+                "keywords": [
+                    "song",
+                    "music video",
+                    "lyrical video",
+                    "audio",
+                    "official video",
+                    "lyrics"
+                ]
             }
         }
     }

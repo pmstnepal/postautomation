@@ -3,7 +3,32 @@ import json
 import logging
 from typing import Dict, Any, Optional, List
 from datetime import datetime
-from .cognito_client import CognitoClient
+from api_integration.cognito_client import CognitoClient
+
+class ArticleApiError(Exception):
+    """Base for review-API failures. Carries status_code and response body text."""
+
+    def __init__(self, message: str, status_code: Optional[int] = None, body: str = ""):
+        super().__init__(message)
+        self.status_code = status_code
+        self.body = body
+
+
+class ArticleBadRequest(ArticleApiError):
+    """HTTP 400."""
+
+
+class ArticleForbidden(ArticleApiError):
+    """HTTP 403."""
+
+
+class ArticleNotFound(ArticleApiError):
+    """HTTP 404."""
+
+
+class ContentChangedError(ArticleApiError):
+    """HTTP 409 with code CONTENT_CHANGED: reviewHash no longer matches the article."""
+
 
 class PMSTAPIClient:
     """Client for PMST API service integration"""
@@ -67,6 +92,76 @@ class PMSTAPIClient:
             self.logger.error(f"Failed to get article {slug}: {e}")
             return None
     
+    def get_article_by_slug_quiet(self, slug: str) -> Optional[Dict[str, Any]]:
+        """GET /articles/{slug}; None on 404, raises on other errors."""
+        headers = self.cognito_client.get_auth_headers()
+        response = self.session.get(f"{self.base_url}/articles/{slug}", headers=headers, timeout=30)
+        if response.status_code == 404:
+            return None
+        response.raise_for_status()
+        return response.json()
+
+    def upload_media(self, filename: str, content_type: str, data: bytes) -> Optional[str]:
+        """Upload bytes via POST /media/upload (presigned PUT). Returns objectKey (imageKey).
+
+        API response fields: presignedUrl, objectKey. Request: filename, contentType, fileSizeBytes (string ok).
+        """
+        headers = self.cognito_client.get_auth_headers()
+        resp = self.session.post(
+            f"{self.base_url}/media/upload",
+            json={'filename': filename, 'contentType': content_type, 'fileSizeBytes': str(len(data))},
+            headers=headers, timeout=30)
+        resp.raise_for_status()
+        info = resp.json()
+        put = requests.put(info['presignedUrl'], data=data,
+                           headers={'Content-Type': content_type}, timeout=120)
+        put.raise_for_status()
+        return info['objectKey']
+
+    @staticmethod
+    def _raise_for_review_error(resp) -> None:
+        code = resp.status_code
+        if code < 400:
+            return
+        body = resp.text or ""
+        if code == 400:
+            raise ArticleBadRequest("Bad request", code, body)
+        if code == 403:
+            raise ArticleForbidden("Forbidden", code, body)
+        if code == 404:
+            raise ArticleNotFound("Article not found", code, body)
+        if code == 409 and "CONTENT_CHANGED" in body:
+            raise ContentChangedError("Article content changed since review", code, body)
+        raise ArticleApiError(f"Unexpected HTTP {code}", code, body)
+
+    def get_article_by_id(self, article_id) -> Dict[str, Any]:
+        """GET /articles/id/{id}. Returns parsed JSON (incl. reviewHash); raises ArticleApiError subclasses.
+
+        Reviewer-only. NOT used by the poster.
+        """
+        headers = self.cognito_client.get_auth_headers()
+        resp = self.session.get(f"{self.base_url}/articles/id/{article_id}", headers=headers, timeout=30)
+        self._raise_for_review_error(resp)
+        return resp.json()
+
+    def update_status(self, article_id, status: str, review_hash: str,
+                      note: Optional[str] = None) -> Dict[str, Any]:
+        """PATCH /articles/{id}/status {status, reviewHash[, note]}. Reviewer-only; NOT used by the poster.
+
+        409 CONTENT_CHANGED -> ContentChangedError (re-GET, re-review, retry).
+        """
+        body: Dict[str, Any] = {"status": status, "reviewHash": review_hash}
+        if note is not None:
+            body["note"] = note
+        headers = self.cognito_client.get_auth_headers()
+        resp = self.session.patch(f"{self.base_url}/articles/{article_id}/status",
+                                  json=body, headers=headers, timeout=30)
+        self._raise_for_review_error(resp)
+        # The API answers a successful status change with 204 No Content.
+        if resp.status_code == 204 or not resp.content:
+            return {}
+        return resp.json()
+
     def check_article_exists(self, slug: str) -> bool:
         """Check if article with slug already exists"""
         article = self.get_article_by_slug(slug)
@@ -78,7 +173,7 @@ class ArticleMapper:
     @staticmethod
     def map_news_to_article(news_content, processed_data: Dict[str, Any] = None) -> Dict[str, Any]:
         """Map news content to article format"""
-        from ..scrapers.base_scraper import NewsContent
+        from scrapers.base_scraper import NewsContent
         
         if not isinstance(news_content, NewsContent):
             raise ValueError("news_content must be a NewsContent instance")
@@ -116,7 +211,7 @@ class ArticleMapper:
     @staticmethod
     def map_video_to_article(video_content, processed_data: Dict[str, Any] = None) -> Dict[str, Any]:
         """Map video content to article format"""
-        from ..scrapers.base_scraper import VideoContent
+        from scrapers.base_scraper import VideoContent
         
         if not isinstance(video_content, VideoContent):
             raise ValueError("video_content must be a VideoContent instance")
@@ -158,9 +253,9 @@ class ArticleMapper:
         slug = re.sub(r'[-\s]+', '-', slug)   # Replace spaces and multiple hyphens with single hyphen
         slug = slug.strip('-')                # Remove leading/trailing hyphens
         
-        # Add timestamp to ensure uniqueness
-        timestamp = int(datetime.now().timestamp())
-        return f"{slug}-{timestamp}"
+        # Deterministic suffix (no timestamp) so the existence check can match
+        import hashlib
+        return f"{slug}-{hashlib.sha256(title.encode('utf-8')).hexdigest()[:6]}"
     
     @staticmethod
     def _generate_excerpt(content: str, max_length: int = 200) -> str:

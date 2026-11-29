@@ -1,5 +1,7 @@
 # Entertainment Content Automation Plan
 
+> **Status 2026-11-21:** v2 pipeline (Anthropic) exists only uncommitted in the working tree; never run end-to-end; nothing scheduled. Plan: roadmap P0–P4 in `D:/pmstmigrate/src/doc/pmst-roadmap.md` §3.
+
 ## Overview
 
 This document outlines the complete automation strategy for the Nepali Entertainment Content Automation System. The system scrapes news and video content from various sources, processes it with AI, and publishes to multiple platforms.
@@ -106,36 +108,16 @@ Define news and video sources with:
 
 | Task | Frequency | Trigger |
 |------|-----------|---------|
-| News Scraping | Every 60 minutes | Cron job / GitHub Actions |
-| Video Processing | Every 60 minutes | Cron job / GitHub Actions |
+| News Scraping | Every 3 hours | Local Task Scheduler (`run_pipeline.bat`) |
+| Video Processing | Every 3 hours | Local Task Scheduler (`run_pipeline.bat`) |
 | Trending Analysis | Real-time during run | Automatic |
 | AI Processing | Real-time during run | Automatic |
 | Publishing | Real-time during run | Automatic |
 | Statistics Report | Daily | Email/Slack notification |
 
-### GitHub Actions Workflow
+### Scheduling
 
-```yaml
-name: Content Automation
-on:
-  schedule:
-    - cron: '0 * * * *'  # Every hour
-  workflow_dispatch:
-
-jobs:
-  automate:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v3
-      - uses: actions/setup-python@v4
-        with:
-          python-version: '3.11'
-      - run: pip install -r requirements.txt
-      - run: python main.py
-        env:
-          COGNITO_USERNAME: ${{ secrets.COGNITO_USERNAME }}
-          COGNITO_PASSWORD: ${{ secrets.COGNITO_PASSWORD }}
-```
+Runs locally via `run_pipeline.bat` + Windows Task Scheduler; credentials local only. No GitHub Actions scheduling.
 
 ---
 
@@ -144,7 +126,6 @@ jobs:
 ### Log Files
 - `entertainment_automation.log` - Main execution logs
 - `news_log.json` - Processed content tracking
-- GitHub Actions logs - CI/CD execution history
 
 ### Statistics
 The system tracks:
@@ -295,4 +276,22 @@ For issues or questions:
 1. Check logs in `entertainment_automation.log`
 2. Verify configuration in `config/config.json`
 3. Test API connectivity manually
-4. Review GitHub Actions execution logs
+
+
+---
+
+## Status (news pipeline v2)
+
+Built (Phase 1 + 2, uncommitted on branch `feature/postautomation`):
+- `pipeline/` package: config layering, trend scout (Trends RSS, News RSS, YouTube; one Haiku scoring call), source gatherer
+  (allowlist + trust_tier, trafilatura, SSRF guard), writer (Sonnet) + verifier (Haiku), media (og:image + credit, optional
+  Pillow brand layout, `/media/upload`), publisher (sha256 external_id, deterministic slug, bleach, Sources footer + AI disclosure,
+  pending-by-default, auto-publish gate, 409 = already posted).
+- Legacy fixes: absolute imports and deterministic slug in `pmst_api.py`, sha256 dedup in `news_scraper.py`, `video_filters` key,
+  Cognito region env + `SECRET_HASH`, DALL-E removed from `main.py` (`ContentProcessor` still uses OpenAI; not migrated).
+- Scheduling: `run_pipeline.bat` + Windows Task Scheduler (local only, see README).
+- Tests: `tests/` (pytest).
+
+Not done / unverified: end-to-end run against a live API and live LLM; Google News RSS link resolution (redirect wrappers) is
+best-effort; Phase 3 (structured sources in API, ~~V9 migration~~ — **Corrected 2026-11-21:** V10 or later (reason: V9 is taken by V9__codify_user_profile_detail_columns.sql)); Message Batches API; Nepali (`ne`) output quality review;
+`main.py` legacy path still posts `status: published`.

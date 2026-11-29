@@ -1,3 +1,4 @@
+import hashlib
 from typing import List, Dict, Any
 import logging
 from urllib.parse import urljoin, urlparse
@@ -67,7 +68,7 @@ class OnlineKhabarScraper(BaseNewsScraper):
         """Generate unique content ID from URL"""
         # Extract path and create hash
         parsed = urlparse(url)
-        return f"onlinekhabar_{hash(parsed.path)}"
+        return f"onlinekhabar_{hashlib.sha256(parsed.path.encode('utf-8')).hexdigest()[:16]}"
 
 class EkantipurScraper(BaseNewsScraper):
     """Scraper for Ekantipur entertainment news"""
@@ -132,7 +133,7 @@ class EkantipurScraper(BaseNewsScraper):
     def _generate_content_id(self, url: str) -> str:
         """Generate unique content ID from URL"""
         parsed = urlparse(url)
-        return f"ekantipur_{hash(parsed.path)}"
+        return f"ekantipur_{hashlib.sha256(parsed.path.encode('utf-8')).hexdigest()[:16]}"
 
 class NewsScraperFactory:
     """Factory class to create appropriate news scraper"""

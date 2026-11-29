@@ -1,0 +1,9 @@
+target_audience: "Nepali diaspora in the US, 25-45"
+focus_target: "immigration, visas, community events, culture, entertainment"
+regions: [US, NP]
+languages: [en]
+include_keywords: ["Nepali community", "Nepal", "Nepali immigrants", "TPS Nepal"]
+experiment_start: "2026-12-01"
+experiment_end: "2027-02-28"
+max_articles_per_run: 3
+approval_mode: manual

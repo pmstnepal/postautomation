@@ -1,0 +1,136 @@
+"""Shared helpers: run context (stage files), hashing, domains."""
+import hashlib
+import json
+import os
+import re
+from pathlib import Path
+from typing import Any, Dict, Optional
+from urllib.parse import urlparse, urlsplit, urlunsplit, parse_qsl, urlencode
+
+TRACKING_PARAMS = {"fbclid", "gclid", "ref", "ocid", "cmpid"}
+
+
+def sha256_hex(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def canonical_url(url: str) -> str:
+    """Lower-case host, drop fragment, tracking params and trailing slash; sort query."""
+    parts = urlsplit(url.strip())
+    host = (parts.hostname or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    netloc = host + (f":{parts.port}" if parts.port and parts.port not in (80, 443) else "")
+    query = sorted(
+        (k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True)
+        if not k.lower().startswith("utm_") and k.lower() not in TRACKING_PARAMS
+    )
+    path = parts.path.rstrip("/") or "/"
+    scheme = "https" if parts.scheme in ("http", "https") else parts.scheme
+    return urlunsplit((scheme, netloc, path, urlencode(query), ""))
+
+
+def external_id(primary_url: str) -> str:
+    return sha256_hex(canonical_url(primary_url))
+
+
+# Small multi-label public-suffix list (covers the regions this pipeline reads). Not a full PSL on purpose:
+# keeps the runtime offline and dependency-free.
+MULTI_LABEL_SUFFIXES = {
+    "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk", "com.au", "net.au", "org.au", "gov.au", "edu.au",
+    "co.nz", "org.nz", "co.in", "net.in", "org.in", "gov.in", "com.np", "org.np", "gov.np", "edu.np",
+    "net.np", "com.pk", "com.bd", "com.sg", "com.hk", "co.jp", "or.jp", "co.kr", "com.cn", "com.br",
+    "co.za", "com.mx", "com.tr", "com.my", "com.ph", "com.lk",
+}
+
+
+def registrable_domain(url_or_host: str) -> str:
+    host = urlparse(url_or_host).hostname if "//" in url_or_host else url_or_host
+    host = (host or "").lower().strip(".")
+    if host.startswith("www."):
+        host = host[4:]
+    labels = host.split(".")
+    if len(labels) >= 3 and ".".join(labels[-2:]) in MULTI_LABEL_SUFFIXES:
+        return ".".join(labels[-3:])
+    return ".".join(labels[-2:]) if len(labels) >= 2 else host
+
+
+def is_google_news_host(url_or_host: str) -> bool:
+    """Exact host match (not substring), so notnews.google.com.evil.example never qualifies."""
+    host = urlparse(url_or_host).hostname if "//" in url_or_host else url_or_host
+    return (host or "").lower().strip(".") == "news.google.com"
+
+
+_SECRET_RE = re.compile(r"(?i)(?<![A-Za-z_])(key|api_key|apikey|token|access_token|client_secret)=([^&\s'\"]+)")
+
+
+def redact_url(text: str) -> str:
+    """Mask secret-looking query params (key=, token=, ...) in a URL or any text (e.g. exception messages)."""
+    return _SECRET_RE.sub(lambda m: f"{m.group(1)}=REDACTED", str(text))
+
+
+def safe_float(value: Any, default: float = 0.0) -> float:
+    try:
+        f = float(value)
+        return f if f == f and f not in (float("inf"), float("-inf")) else default
+    except (TypeError, ValueError):
+        return default
+
+
+def safe_int(value: Any, default: int = -1) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def http_get(url: str, timeout: int = 20, **kw):
+    """requests.get with a timeout; raises on HTTP errors."""
+    import requests
+    r = requests.get(url, timeout=timeout, headers={"User-Agent": "Mozilla/5.0 (compatible; PMSTNewsBot/1.0)"}, **kw)
+    r.raise_for_status()
+    return r
+
+
+def fetch_feed(url: str, timeout: int = 20):
+    """feedparser over a timed requests fetch. Raises on network/HTTP failure (callers log redact_url(url))."""
+    import feedparser
+    return feedparser.parse(http_get(url, timeout).content)
+
+
+def prompt_tag() -> str:
+    """Per-run random delimiter tag name, e.g. 'src_ab12cd'."""
+    import secrets
+    return "src_" + secrets.token_hex(3)
+
+
+def escape_text(text: Any) -> str:
+    """Neutralise <, >, \" in untrusted text so it cannot close/forge delimiter tags or attributes."""
+    return str(text if text is not None else "").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+
+
+class RunContext:
+    def __init__(self, run_id: str, cfg: Dict[str, Any], root: Path, llm=None, dry_run: Optional[bool] = None):
+        self.run_id = run_id
+        self.cfg = cfg
+        self.root = Path(root)
+        self.run_dir = self.root / "runs" / run_id
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        self.llm = llm
+        self.dry_run = cfg["dry_run"] if dry_run is None else dry_run
+
+    def stage_path(self, stage: str) -> Path:
+        return self.run_dir / f"{stage}.json"
+
+    def has(self, stage: str) -> bool:
+        return self.stage_path(stage).exists()
+
+    def read(self, stage: str) -> Any:
+        with open(self.stage_path(stage), "r", encoding="utf-8") as f:
+            return json.load(f)
+
+    def write(self, stage: str, data: Any) -> None:
+        tmp = self.stage_path(stage).with_suffix(".tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False, default=str)
+        os.replace(tmp, self.stage_path(stage))

@@ -19,7 +19,6 @@ from utils.content_logger import ContentLogger
 from utils.spread_algorithm import SpreadAlgorithm
 from scrapers.news_scraper import NewsScraperFactory
 from scrapers.video_scraper import VideoScraperFactory
-from ai_processors.image_processor import ImageProcessor
 from ai_processors.content_processor import ContentProcessor
 from api_integration.cognito_client import CognitoClient
 from api_integration.pmst_api import PMSTAPIClient, ArticleMapper
@@ -37,7 +36,6 @@ class EntertainmentAutomation:
         self.spread_algorithm = SpreadAlgorithm(self.config_manager.config['velocity_threshold'])
         
         # Initialize AI processors
-        self.image_processor = ImageProcessor(self.config_manager.config['openai_api_key'])
         self.content_processor = ContentProcessor(self.config_manager.config['openai_api_key'])
         
         # Initialize API clients
@@ -149,7 +147,7 @@ class EntertainmentAutomation:
         
         # Get video filters configuration from first video source
         video_sources = self.config_manager.get_video_sources()
-        video_filters = video_sources[0].get('video_filters', {}) if video_sources else {}
+        video_filters = self.config_manager.sources.get('video_filters', {})
         
         for source_config in video_sources:
             try:
@@ -253,14 +251,8 @@ class EntertainmentAutomation:
                     enhanced_content
                 )
                 
-                # Recreate image if enabled
+                # DALL-E image recreation removed; original source image is used
                 recreated_image = None
-                if self.config_manager.config['ai_image_generation'] and news.images:
-                    recreated_image = self.image_processor.recreate_image(
-                        news.images[0],
-                        optimized_title,
-                        'news'
-                    )
                 
                 # Store processed data
                 news.processed_data = {
@@ -323,14 +315,7 @@ class EntertainmentAutomation:
                     'video'
                 )
                 
-                # Recreate thumbnail if enabled
                 recreated_image = None
-                if self.config_manager.config['ai_image_generation']:
-                    recreated_image = self.image_processor.recreate_image(
-                        video.thumbnail_url,
-                        optimized_title,
-                        'video'
-                    )
                 
                 # Store processed data
                 video.processed_data = {

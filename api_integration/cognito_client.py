@@ -1,3 +1,7 @@
+import base64
+import hashlib
+import hmac
+import os
 import boto3
 import json
 import logging
@@ -7,9 +11,11 @@ from datetime import datetime, timedelta
 class CognitoClient:
     """Amazon Cognito authentication client"""
     
-    def __init__(self, pool_id: str, client_id: str, region: str = 'us-east-1'):
+    def __init__(self, pool_id: str, client_id: str, region: str = None, client_secret: str = None):
+        region = region or os.getenv('COGNITO_REGION') or 'us-east-1'
         self.pool_id = pool_id
         self.client_id = client_id
+        self.client_secret = client_secret or os.getenv('COGNITO_CLIENT_SECRET') or None
         self.region = region
         self.client = boto3.client('cognito-idp', region_name=region)
         self.logger = logging.getLogger(__name__)
@@ -18,16 +24,31 @@ class CognitoClient:
         self._refresh_token = None
         self._token_expires_at = None
     
+    def _secret_hash(self, username: str) -> str:
+        digest = hmac.new(self.client_secret.encode('utf-8'),
+                          (username + self.client_id).encode('utf-8'), hashlib.sha256).digest()
+        return base64.b64encode(digest).decode()
+
+    def _sub_from_id_token(self) -> Optional[str]:
+        """Read the `sub` claim from the (already trusted, Cognito-issued) ID token without verifying it."""
+        try:
+            payload = (self._id_token or '').split('.')[1]
+            payload += '=' * (-len(payload) % 4)
+            return json.loads(base64.urlsafe_b64decode(payload)).get('sub')
+        except Exception:
+            return None
+
     def authenticate(self, username: str, password: str) -> bool:
         """Authenticate user and obtain tokens"""
         try:
+            params = {'USERNAME': username, 'PASSWORD': password}
+            if self.client_secret:
+                params['SECRET_HASH'] = self._secret_hash(username)
+            self._username = username
             response = self.client.initiate_auth(
                 ClientId=self.client_id,
                 AuthFlow='USER_PASSWORD_AUTH',
-                AuthParameters={
-                    'USERNAME': username,
-                    'PASSWORD': password
-                }
+                AuthParameters=params
             )
             
             authentication_result = response.get('AuthenticationResult')
@@ -57,12 +78,18 @@ class CognitoClient:
             return False
         
         try:
+            params = {'REFRESH_TOKEN': self._refresh_token}
+            if self.client_secret:
+                # For refresh, SECRET_HASH must be computed from the user's `sub` (ID token claim), not the email
+                sub = self._sub_from_id_token()
+                if not sub:
+                    self.logger.error("Cannot refresh: no 'sub' claim available for SECRET_HASH")
+                    return False
+                params['SECRET_HASH'] = self._secret_hash(sub)
             response = self.client.initiate_auth(
                 ClientId=self.client_id,
                 AuthFlow='REFRESH_TOKEN_AUTH',
-                AuthParameters={
-                    'REFRESH_TOKEN': self._refresh_token
-                }
+                AuthParameters=params
             )
             
             authentication_result = response.get('AuthenticationResult')
@@ -108,12 +135,15 @@ class CognitoClient:
     
     def get_auth_headers(self) -> Dict[str, str]:
         """Get authorization headers for API requests"""
-        access_token = self.get_access_token()
-        if not access_token:
-            raise Exception("No valid access token available")
-        
+        # API Gateway's COGNITO_USER_POOLS authorizer has no OAuth scopes
+        # configured, so it only accepts the ID token (same as the Angular
+        # auth.interceptor). An access token is rejected with 401.
+        id_token = self.get_id_token()
+        if not id_token:
+            raise Exception("No valid ID token available")
+
         return {
-            'Authorization': f'Bearer {access_token}',
+            'Authorization': f'Bearer {id_token}',
             'Content-Type': 'application/json'
         }
     

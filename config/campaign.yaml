@@ -1,0 +1,44 @@
+# Default campaign variables. Layering: this file -> profiles/<name>.yaml (--profile)
+# -> PMST_<KEY> env -> --set key=value (highest). Resolved config is saved to runs/<id>/config.json.
+target_audience: "Nepali diaspora in the US, 25-45"
+focus_target: "community, immigration, culture, entertainment"
+regions: [US, NP]            # geo codes for Google Trends / YouTube
+languages: [en]              # en | ne ; the writer uses languages[0]
+categories: [community, immigration, culture, entertainment, news, business, sports]
+include_keywords: ["Nepal", "Nepali"]
+exclude_keywords: ["obituary", "crime scene", "nsfw"]
+# domain -> trust tier (1 best). Merged with config/sources.json (base_url + trust_tier).
+source_allowlist:
+  reuters.com: 1
+  apnews.com: 1
+  bbc.com: 1
+  kathmandupost.com: 1
+  myrepublica.nagariknetwork.com: 2
+max_trust_tier: 2
+recency_hours: 48
+min_sources: 2
+max_sources_per_topic: 3
+source_token_cap: 1500       # approx tokens per source (chars/4)
+max_articles_per_run: 3
+max_candidates: 50
+approval_mode: manual        # manual | auto
+auto_publish_threshold: 85
+experiment_start: null       # ISO date; run exits outside [start, end]
+experiment_end: null
+dry_run: true
+token_budget_usd_per_run: 1.0
+image_policy: source_with_credit   # source_with_credit | none
+media_layout: none                 # none | branded (Pillow frame + credit strip, photo untouched)
+youtube:
+  enabled: true
+  max_searches: 5            # search.list costs 100 quota units each
+  max_results: 10
+state_file: runs/posted_external_ids.json
+models:
+  scout: claude-haiku-5-5
+  verifier: claude-haiku-5-5
+  writer: claude-sonnet-5-5
+# USD per million tokens. ESTIMATES - verify against current Anthropic pricing.
+prices:
+  claude-haiku-5-5:  {input: 1.0, output: 5.0, cache_write: 1.25, cache_read: 0.10}
+  claude-sonnet-5-5: {input: 3.0, output: 15.0, cache_write: 3.75, cache_read: 0.30}
