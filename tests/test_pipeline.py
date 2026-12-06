@@ -1,3 +1,4 @@
+from seo_fixture import GOOD_SEO
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -156,8 +157,8 @@ def test_publish_all_409_records_state_and_does_not_fail(tmp_path):
     cfg = cfgmod.load_config(None, {"dry_run": False}, env={})
     ctx = RunContext("t", cfg, tmp_path, dry_run=False)
     article = {"topic": {"topic": "T", "category": "news", "sources": SOURCES},
-               "draft": {"title": "Hello World", "excerpt": "e", "html": "<p>x</p>", "problems": [],
-                         "seo": {"title": "t", "description": "d", "focus_keyword": "k"}},
+               "draft": {"title": "Hello World", "excerpt": "Kathmandu quake", "html": "<p>Kathmandu quake.</p>", "problems": [],
+                         "seo": dict(GOOD_SEO), "tags": list(GOOD_SEO["keywords"])},
                "verification": {"quality_score": 99, "claims_verified": True, "flags": []}}
     ctx.write("write", {"articles": [article]})
     ctx.write("freshness", {"decisions": {"T": {"verdict": "NEW"}}})
@@ -185,8 +186,8 @@ def test_manual_mode_sends_pending_and_dry_run_never_posts(tmp_path):
     cfg = cfgmod.load_config(None, {}, env={})  # dry_run true by default
     ctx = RunContext("d", cfg, tmp_path)
     article = {"topic": {"topic": "T", "category": "news", "sources": SOURCES},
-               "draft": {"title": "Hello World", "excerpt": "e", "html": "<p>x</p>", "problems": [],
-                         "seo": {"title": "t", "description": "d", "focus_keyword": "k"}},
+               "draft": {"title": "Hello World", "excerpt": "Kathmandu quake", "html": "<p>Kathmandu quake.</p>", "problems": [],
+                         "seo": dict(GOOD_SEO), "tags": list(GOOD_SEO["keywords"])},
                "verification": {"quality_score": 99, "claims_verified": True, "flags": []}}
     ctx.write("write", {"articles": [article]})
     ctx.write("freshness", {"decisions": {"T": {"verdict": "NEW"}}})

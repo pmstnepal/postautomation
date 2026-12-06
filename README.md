@@ -17,7 +17,7 @@ Every run executes these seven stages, in this order. None can be skipped by con
 `--stage N` (1-7) redoes only stage N and requires valid files for stages 1..N-1, otherwise exit 1 with a message.
 Publish refuses (listed in `summary.json` `gate_refusals` with the reason) any draft lacking: a freshness verdict
 (NEW/FOLLOW_UP), >= `min_sources` syndication groups from allowlisted domains, a passed verifier result, the sources
-footer + AI disclosure, or status `pending`. `summary.json` `flow` lists `{stage, status, started, ended}` per stage.
+footer + AI disclosure, status `pending`, or complete SEO (SEO title <= 60, description 120-160, focus keyword in headline/excerpt and first paragraph, 5-8 tags of 2-50 chars, excerpt; deterministic, produced in `write`, checked in `publish`; canonical terms in `config/keyword_map.yaml`). `summary.json` `flow` lists `{stage, status, started, ended}` per stage.
 Trust: `config/campaign.yaml` `source_allowlist` (+ profile overrides) is the only trust source; `config/sources.json`
 is legacy-scraper selectors only.
 

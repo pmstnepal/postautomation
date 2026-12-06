@@ -1,3 +1,4 @@
+from seo_fixture import GOOD_SEO
 """Mandatory step flow, publish gates and single-source trust (offline)."""
 import copy
 import json
@@ -33,17 +34,17 @@ class FakeLLM:
 
     def call_tool(self, model, system, user, tool, *a, **k):
         if tool == "write_article":
-            return {"title": "Quake in Kathmandu", "excerpt": "e", "html": "<p>Quake killed 12 people in Kathmandu.</p>",
+            return {"title": "Quake in Kathmandu", "excerpt": "Kathmandu quake", "html": "<p>Kathmandu quake: Quake killed 12 people in Kathmandu.</p>",
                     "claims": [{"text": "Quake killed 12 people in Kathmandu.", "source_idx": 0}],
-                    "seo": {"title": "t", "description": "d", "focus_keyword": "k"}, "confidence": 0.9}
+                    "seo": dict(GOOD_SEO), "tags": list(GOOD_SEO["keywords"]), "confidence": 0.9}
         return {"claims": [{"index": 0, "verdict": "supported", "supporting_source_idx": [0], "note": "ok"}],
                 "scores": {k: 90 for k in verifier.LENSES}, "flags": []}
 
 
 def article(**v):
     return {"topic": copy.deepcopy(TOPIC),
-            "draft": {"title": "Hello World", "excerpt": "e", "html": "<p>x</p>", "problems": [],
-                      "seo": {"title": "t", "description": "d", "focus_keyword": "k"}},
+            "draft": {"title": "Kathmandu quake kills 12", "excerpt": "e", "html": "<p>The Kathmandu quake was strong.</p>", "problems": [],
+                      "seo": dict(GOOD_SEO), "tags": list(GOOD_SEO["keywords"])},
             "verification": {"quality_score": 99, "claims_verified": True, "flags": [], **v}}
 
 
@@ -165,3 +166,45 @@ def test_full_fake_run_records_all_stages(tmp_path, monkeypatch):
     assert s["gate_refusals"] == []
     pub = json.loads((tmp_path / "runs" / "full" / "publish.json").read_text())
     assert pub["results"][0]["result"] == "dry_run"
+
+
+# ---- SEO gate ---------------------------------------------------------------------
+def _seo_gate(mutate):
+    c = cfg()
+    allow = sg.build_allowlist(c)
+    a, dec = article(), {"T": {"verdict": "NEW"}}
+    good = publisher.build_payload(c, a, {}, "pending")
+    return publisher.gate_check(c, a, dec, mutate(dict(good)), allow)
+
+
+def test_payload_has_seo_and_tags():
+    p = publisher.build_payload(cfg(), article(), {}, "pending")
+    assert p["tags"] == GOOD_SEO["keywords"] and p["seoFocusKeyword"] == "Kathmandu quake"
+    assert p["seoTitle"] and p["seoDescription"]
+    assert _seo_gate(lambda p: p) is None
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda p: dict(p, seoTitle="x" * 61),
+    lambda p: dict(p, seoDescription="d" * 100),
+    lambda p: dict(p, content='<p>Nothing relevant.</p>' + p["content"]),
+    lambda p: dict(p, tags=["aa", "bb", "cc", "dd"]),
+    lambda p: dict(p, tags=["tag%d" % i for i in range(9)]),
+    lambda p: dict(p, seoFocusKeyword=""),
+    lambda p: dict(p, excerpt=""),
+])
+def test_seo_gate_refuses(mutate):
+    assert str(_seo_gate(mutate)).startswith("seo:")
+
+
+def test_preview_has_seo_box():
+    p = publisher.build_payload(cfg(), article(), {}, "pending")
+    h = publisher.preview_html(p, {})
+    assert "<b>SEO</b>" in h and f"Title ({len(p['seoTitle'])})" in h and "Kathmandu quake" in h
+    assert f"https://pmstusnepal.com/news/{p['slug']}" in h
+
+
+def test_writer_schema_requires_seo_and_tags():
+    from pipeline import writer
+    assert "tags" in writer.WRITER_SCHEMA["required"]
+    assert "keywords" in writer.WRITER_SCHEMA["properties"]["seo"]["required"]

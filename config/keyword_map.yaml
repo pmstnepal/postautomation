@@ -1,0 +1,14 @@
+# Canonical terms and preferred spellings the writer uses for SEO keywords/tags.
+# Edited by the owner and the /pmst-seo skill. Keep it short.
+common:
+  terms: [Nepali diaspora, Kathmandu, Nepal, Dashain, Tihar, Nepali Americans]
+  spellings: {Katmandu: Kathmandu, Nepalese: Nepali, Pokhara: Pokhara}
+nepal-news:
+  terms: [Nepal government, Kathmandu Valley, Nepal Rastra Bank, Nepal earthquake, Nepal election, Nepali community in the US]
+  spellings: {Katmandu: Kathmandu, Sher Bahadur Deuba: Sher Bahadur Deuba, KP Sharma Oli: KP Sharma Oli}
+entertainment:
+  terms: [Nepali movie, Nepali music, Kollywood, Nepali singer, Nepali film industry]
+  spellings: {Kollywood: Kollywood}
+sports:
+  terms: [Nepal national cricket team, "TU International Cricket Ground, Kirtipur", Cricket Association of Nepal, ANFA, Nepal national football team, Dasarath Rangasala]
+  spellings: {Rohit Paudel: Rohit Paudel, Sandeep Lamichhane: Sandeep Lamichhane}

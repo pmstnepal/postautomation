@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -171,6 +172,45 @@ def follow_up_slug(title: str, ext: str, fu: Dict[str, Any]) -> str:
     return slug if slug != fu["prior_slug"] else slug + "-2"
 
 
+def norm_text(s: Any, keep_joiners: bool = False) -> str:
+    """Mirror the API: NFC, any Unicode separator -> space, format chars (zero-width) stripped, trim, collapse.
+    keep_joiners keeps ZWNJ/ZWJ (needed for correct Indic/Persian display in tags)."""
+    s = unicodedata.normalize("NFC", str(s if s is not None else ""))
+    s = "".join(" " if unicodedata.category(c) in ("Zs", "Zl", "Zp") else c
+                for c in s
+                if unicodedata.category(c) != "Cf" or (keep_joiners and c in "‌‍"))
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def tag_key(t: str) -> str:
+    """Dedupe/compare key, matching the API slug: NFC, all Cf stripped, lowercase, space/hyphen runs -> '-'."""
+    return re.sub(r"[\s-]+", "-", norm_text(t).lower()).strip("-")
+
+
+def tag_ok(t: str) -> bool:
+    if any(c in t for c in "<>#") or re.search(r"https?:|www\.", t, re.I):
+        return False
+    return not any(unicodedata.category(c) in ("Cc", "Cs", "Co", "Cn") for c in t)
+
+
+def clean_tags(raw: Any) -> List[str]:
+    """Normalise, drop unsafe tags, dedupe by tag_key. Never pads or truncates."""
+    out, seen = [], set()
+    for t in raw or []:
+        # control chars (e.g. newline/tab) are rejected before whitespace collapsing
+        if not isinstance(t, str) or any(unicodedata.category(c) == "Cc" for c in t):
+            continue
+        n, k = norm_text(t, keep_joiners=True), tag_key(t)
+        if n and k and tag_ok(n) and k not in seen:
+            seen.add(k)
+            out.append(n)
+    return out
+
+
+def _has_phrase(haystack: str, kw: str) -> bool:
+    return re.search(r"(?<!\w)" + re.escape(kw) + r"(?!\w)", haystack, re.I) is not None
+
+
 def build_payload(cfg, article, media, status) -> Dict[str, Any]:
     topic, draft = article["topic"], article["draft"]
     sources = topic["sources"]
@@ -185,8 +225,9 @@ def build_payload(cfg, article, media, status) -> Dict[str, Any]:
         "category": topic["category"],
         "status": status,  # always explicit: an admin-role bot would otherwise get whatever default applies
         "seoTitle": seo["title"][:70],
-        "seoDescription": seo["description"][:160],
-        "seoFocusKeyword": seo["focus_keyword"][:100],
+        "seoDescription": norm_text(seo["description"]),
+        "seoFocusKeyword": norm_text(seo["focus_keyword"]),
+        "tags": clean_tags(draft.get("tags") or seo.get("keywords") or []),
     }
     if media.get("imageKey"):
         payload["imageKey"] = media["imageKey"]
@@ -195,10 +236,20 @@ def build_payload(cfg, article, media, status) -> Dict[str, Any]:
     return payload
 
 
+def seo_box_html(payload: Dict[str, Any]) -> str:
+    t, d = payload.get("seoTitle") or "", payload.get("seoDescription") or ""
+    e = htmllib.escape
+    return ("<div style='border:2px solid #36a;padding:8px;margin:8px 0;font:14px sans-serif'><b>SEO</b><br>"
+            f"Title ({len(t)}): {e(t)}<br>Description ({len(d)}): {e(d)}<br>"
+            f"Focus keyword: {e(str(payload.get('seoFocusKeyword') or ''))}<br>"
+            f"Tags: {e(', '.join(payload.get('tags') or []))}<br>"
+            f"Canonical: https://pmstusnepal.com/news/{e(str(payload.get('slug') or ''))}</div>")
+
+
 def preview_html(payload: Dict[str, Any], meta: Dict[str, Any]) -> str:
     return (f"<!doctype html><meta charset='utf-8'><title>{htmllib.escape(payload['title'])}</title>"
             f"<pre style='background:#eee;padding:8px'>{htmllib.escape(json.dumps(meta, indent=2, ensure_ascii=False))}</pre>"
-            f"<h1>{htmllib.escape(payload['title'])}</h1><p><em>{htmllib.escape(payload['excerpt'])}</em></p>"
+            f"{seo_box_html(payload)}<h1>{htmllib.escape(payload['title'])}</h1><p><em>{htmllib.escape(payload['excerpt'])}</em></p>"
             f"{payload['content']}")
 
 
@@ -212,6 +263,39 @@ def refused_preview_html(payload: Dict[str, Any], reasons: List[str], verificati
     banner = ("<div style='background:#c00;color:#fff;padding:12px;font:bold 18px sans-serif'>"
               f"REFUSED &mdash; not publishable<ul style='font-weight:normal;font-size:14px'>{lis}</ul></div>")
     return preview_html(payload, {"refused": True, "quality_score": v.get("quality_score")}).replace("<pre", banner + "<pre", 1)
+
+
+def seo_check(payload: Dict[str, Any], raw_tags: Optional[List[Any]] = None) -> Optional[str]:
+    """Deterministic SEO gate (no LLM). Returns the refusal reason or None."""
+    title, desc = norm_text(payload.get("seoTitle")), norm_text(payload.get("seoDescription"))
+    kw = norm_text(payload.get("seoFocusKeyword"))
+    tags_in = list(payload.get("tags") or [])
+    raw = list(raw_tags if raw_tags is not None else tags_in)
+    dropped = len(raw) - len(clean_tags(raw))
+    if dropped:
+        return f"seo: {dropped} tag(s) dropped by cleaning (duplicate/unsafe/invalid); refusing instead of shortening"
+    tags = clean_tags(tags_in)
+    if len(tags) != len(tags_in):
+        return "seo: payload tags contain duplicates or unsafe entries"
+    if len(kw) > 100:
+        return f"seo: focus keyword must be <=100 chars (got {len(kw)})"
+    if not str(payload.get("excerpt") or "").strip():
+        return "seo: excerpt missing"
+    if not title or len(title) > 60:
+        return f"seo: seoTitle must be 1-60 chars (got {len(title)})"
+    if not 120 <= len(desc) <= 160:
+        return f"seo: seoDescription must be 120-160 chars (got {len(desc)})"
+    if not kw:
+        return "seo: focus keyword missing"
+    if not _has_phrase(norm_text(payload.get("title")), kw) and not _has_phrase(norm_text(payload.get("excerpt")), kw):
+        return "seo: focus keyword not in headline or excerpt"
+    m = re.search(r"<p[^>]*>(.*?)</p>", payload.get("content") or "", re.S | re.I)
+    first = norm_text(BeautifulSoup(m.group(1), "html.parser").get_text(" ")) if m else ""
+    if not _has_phrase(first, kw):
+        return "seo: focus keyword not in first paragraph"
+    if not (5 <= len(tags) <= 8) or any(not isinstance(t, str) or not 2 <= len(t) <= 50 for t in tags):
+        return f"seo: need 5-8 tags of 2-50 chars (got {len(tags)})"
+    return None
 
 
 def gate_check(cfg: Dict[str, Any], article: Dict[str, Any], decisions: Dict[str, Any], payload: Dict[str, Any],
@@ -239,7 +323,9 @@ def gate_check(cfg: Dict[str, Any], article: Dict[str, Any], decisions: Dict[str
         return "sources footer / AI disclosure missing"
     if payload.get("status") != POSTER_STATUS:
         return f"status must be {POSTER_STATUS!r}"
-    return None
+    draft = article.get("draft") or {}
+    raw = draft.get("tags") or (draft.get("seo") or {}).get("keywords") or []
+    return seo_check(payload, raw_tags=raw)
 
 
 def publish_all(ctx, api=None, env=None) -> Dict[str, Any]:

@@ -1,3 +1,4 @@
+from seo_fixture import GOOD_SEO
 """Offline tests for the review-fix round (no network, no real API calls)."""
 import base64
 import json
@@ -207,8 +208,8 @@ def test_poster_sends_pending_even_in_auto_mode(tmp_path, caplog):
     src = [{"publisher": "Reuters", "title": "A", "url": "https://reuters.com/a", "domain": "reuters.com", "date": None},
            {"publisher": "BBC", "title": "B", "url": "https://bbc.com/b", "domain": "bbc.com", "date": None}]
     art = {"topic": {"topic": "T", "category": "news", "sources": src},
-           "draft": {"title": "Hello", "excerpt": "e", "html": "<p>x</p>", "problems": [],
-                     "seo": {"title": "t", "description": "d", "focus_keyword": "k"}},
+           "draft": {"title": "Hello", "excerpt": "Kathmandu quake", "html": "<p>Kathmandu quake.</p>", "problems": [],
+                     "seo": dict(GOOD_SEO), "tags": list(GOOD_SEO["keywords"])},
            "verification": {"quality_score": 99, "claims_verified": True, "flags": []}}
     ctx.write("write", {"articles": [art]})
     ctx.write("freshness", {"decisions": {"T": {"verdict": "NEW"}}})
@@ -291,9 +292,9 @@ class FakeLLM:
             self.n_write += 1
             if self.fail_first and self.n_write == 1:
                 raise self.exc or RuntimeError("write_article: no tool_use block in response")
-            return {"title": "T", "excerpt": "e", "html": "<p>Quake killed 12 people in Kathmandu.</p>",
+            return {"title": "T", "excerpt": "e", "html": "<p>Kathmandu quake: Quake killed 12 people in Kathmandu.</p>",
                     "claims": [{"text": "Quake killed 12 people in Kathmandu.", "source_idx": 0}],
-                    "seo": {"title": "t", "description": "d", "focus_keyword": "k"}, "confidence": 0.9}
+                    "seo": dict(GOOD_SEO), "tags": list(GOOD_SEO["keywords"]), "confidence": 0.9}
         return {"claims": [{"index": 0, "verdict": "supported", "supporting_source_idx": [0], "note": "ok"}],
                 "scores": {k: 90 for k in verifier.LENSES}, "flags": []}
 
