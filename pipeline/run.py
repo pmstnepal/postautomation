@@ -65,6 +65,8 @@ def write_summary(ctx, llm, exit_code: int, target: Optional[str] = None, flow_r
            "candidate_counts": scout.get("candidate_counts", {}),
            "fetch_errors": (scout.get("fetch_errors") or []) + [e["error"] for e in gather.get("fetch_errors", [])],
            "topics_scouted": len(scout.get("topics", [])), "topics_gathered": len(gather.get("topics", [])),
+           "seo_retry": {k: sum(1 for a in write.get("articles", []) if (a.get("draft") or {}).get("seo_retry", "none") == k)
+                         for k in ("none", "fixed", "failed")},
            "articles_written": len(write.get("articles", [])), "write_failures": write.get("failures", [])}
     (ctx.run_dir / "summary.json").write_text(json.dumps(doc, indent=2, ensure_ascii=False), encoding="utf-8")
     log.info("summary: %s", {k: v for k, v in doc.items() if k != "fetch_errors"})

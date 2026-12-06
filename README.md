@@ -9,7 +9,7 @@ Every run executes these seven stages, in this order. None can be skipped by con
 1. **scout** - find candidate topics -> `scout.json`
 2. **gather** - resolve and fetch allowlisted sources (>= `min_sources` syndication groups) -> `gather.json`
 3. **freshness** - NEW / DUPLICATE / FOLLOW_UP per topic -> `freshness.json`
-4. **write** - draft articles; refuses topics without a NEW/FOLLOW_UP verdict -> `write.json`
+4. **write** - draft articles; refuses topics without a NEW/FOLLOW_UP verdict; runs the publisher's deterministic SEO check on each draft and makes ONE retry call with the failing rule(s) if it fails (`seo_retry: none|fixed|failed` in `write.json` and counts in `summary.json`; a still-failing draft is kept and the publish gate refuses it) -> `write.json`
 5. **verify** - fact-check claims and score quality -> `verify.json`
 6. **media** - licensed image or title card -> `media.json`
 7. **publish** - gated POST as `pending` -> `publish.json`

@@ -23,9 +23,10 @@ LANGUAGE
   numbers accurate; claims[].text also in Nepali. Slug/SEO keyword may remain in English transliteration.
 
 SEO (all fields required; checked by a deterministic gate)
-- seo.focus_keyword: 1-4 words, the main search phrase a Nepali-diaspora reader would type. It must appear
-  naturally in the headline or excerpt AND in the first paragraph of the html.
-- seo.title: at most 60 characters and contains the focus keyword.
+- seo.focus_keyword: the natural phrase a reader would search, 2-4 words (e.g. "Nepal flood victims",
+  "Nepal vs Uganda"); not a long robotic string. It must appear VERBATIM (case-insensitive, whole words) in the
+  headline OR excerpt AND in the first paragraph of the html. Write the headline/excerpt around it; don't stuff.
+- seo.title: at most 60 characters, reads like a headline (not a keyword list) and contains the focus keyword.
 - seo.description: 120-160 characters, plain text (no HTML), contains the focus keyword.
 - seo.keywords: 5-8 secondary keywords, each 2-50 characters: entities (people, places, teams, organisations)
   and topic phrases. No keyword stuffing, no hashtags. Prefer the spellings/terms in the supplied keyword_map.

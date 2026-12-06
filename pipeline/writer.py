@@ -2,12 +2,12 @@
 import json
 import logging
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import yaml
 
 from .common import escape_text, prompt_tag, safe_int
-from .llm import load_prompt
+from .llm import BudgetExceeded, load_prompt
 
 log = logging.getLogger(__name__)
 
@@ -104,12 +104,50 @@ def write_article(llm, cfg: Dict[str, Any], topic: Dict[str, Any]) -> Dict[str, 
         user += (f"\n\nFOLLOW-UP of an earlier article. prior_title: {escape_text(fu['prior_title'])}\n"
                  f"prior_url: {escape_text(fu['prior_url'])}\nnew_facts (cover only these, with source_idx claims):\n"
                  + "\n".join(f"- {escape_text(f)}" for f in fu["new_facts"]))
-    draft = llm.call_tool(cfg["models"]["writer"], system, user, "write_article",
+    def generate(user_msg: str, label: str) -> Dict[str, Any]:
+        d = llm.call_tool(cfg["models"]["writer"], system, user_msg, "write_article",
                           "Return the finished article with claim-to-source mapping.", WRITER_SCHEMA,
-                          max_tokens=4096, label=f"writer:{topic['topic'][:30]}", role="writer")
-    if fu:
-        enforce_follow_up(draft, fu)
-    draft["tags"] = list((draft.get("seo") or {}).get("keywords") or draft.get("tags") or [])
-    draft["problems"] = validate_draft(draft, len(topic["sources"]))
-    draft["language"] = lang
-    return draft
+                          max_tokens=4096, label=label, role="writer")
+        if fu:
+            enforce_follow_up(d, fu)
+        d["tags"] = list((d.get("seo") or {}).get("keywords") or d.get("tags") or [])
+        d["problems"] = validate_draft(d, len(topic["sources"]))
+        d["language"] = lang
+        return d
+
+    draft = generate(user, f"writer:{topic['topic'][:30]}")
+    reason = seo_failure(cfg, topic, draft)
+    if reason is None:
+        draft["seo_retry"], draft["seo_reasons"] = "none", []
+        return draft
+    seo = draft.get("seo") or {}
+    note = (f"\n\nSEO SELF-CHECK FAILED on your previous draft: {reason}\n"
+            f"Current values: title={draft.get('title')!r}; excerpt={draft.get('excerpt')!r}; "
+            f"seo.title={seo.get('title')!r}; seo.description={seo.get('description')!r}; "
+            f"seo.focus_keyword={seo.get('focus_keyword')!r}; tags={draft.get('tags')!r}.\n"
+            "Return the full article again fixing only what is needed for that rule. Keep every fact and claim "
+            "identical. You may adjust the headline, excerpt, first-paragraph wording, seo fields and tags. The "
+            "focus keyword must be a natural 2-4 word phrase appearing verbatim in the headline or excerpt AND in "
+            "the first paragraph.")
+    try:
+        retry = generate(user + note, f"writer-seo-retry:{topic['topic'][:30]}")
+    except BudgetExceeded:
+        draft["seo_retry"], draft["seo_reasons"] = "failed", [reason, "retry skipped: budget exceeded"]
+        return draft
+    except Exception as e:  # keep the first draft; the publish gate will refuse it
+        draft["seo_retry"], draft["seo_reasons"] = "failed", [reason, f"retry error: {type(e).__name__}"]
+        return draft
+    reason2 = seo_failure(cfg, topic, retry)
+    retry["seo_retry"] = "fixed" if reason2 is None else "failed"
+    retry["seo_reasons"] = [reason] if reason2 is None else [reason, reason2]
+    return retry
+
+
+def seo_failure(cfg: Dict[str, Any], topic: Dict[str, Any], draft: Dict[str, Any]) -> Optional[str]:
+    """Run the publisher's deterministic seo_check on the draft's would-be payload (one implementation)."""
+    from . import publisher
+    try:
+        payload = publisher.build_payload(cfg, {"topic": topic, "draft": draft}, {}, "pending")
+        return publisher.seo_check(payload, raw_tags=draft.get("tags") or (draft.get("seo") or {}).get("keywords") or [])
+    except (KeyError, TypeError, AttributeError) as e:
+        return f"seo: malformed draft ({type(e).__name__})"
