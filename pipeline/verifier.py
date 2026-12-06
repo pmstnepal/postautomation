@@ -5,6 +5,7 @@ from typing import Any, Dict, List
 
 from bs4 import BeautifulSoup
 
+from . import nepali_dates
 from .common import escape_text, prompt_tag, redact_url, safe_float, safe_int
 from .llm import BudgetExceeded, load_prompt
 from .writer import format_sources
@@ -191,6 +192,10 @@ def verify_article(llm, cfg: Dict[str, Any], topic: Dict[str, Any], draft: Dict[
     if unclaimed:
         quality = round(max(0.0, quality - min(UNCLAIMED_PENALTY_CAP, UNCLAIMED_PENALTY * len(unclaimed))), 1)
         flags.append("unclaimed facts in article body: " + "; ".join(unclaimed[:10]))
+    dates = nepali_dates.check_draft(nepali_dates.draft_fields(draft), nepali_dates.source_texts(topic["sources"]))
+    date_problems = [nepali_dates.describe_problem(p) for p in dates["problems"]]
+    if date_problems:
+        flags.append("date: " + "; ".join(date_problems[:5]))
     reject = check_follow_up(res, fu) if fu else []
     if reject:
         flags.append("follow-up rejected: " + "; ".join(reject))
@@ -201,7 +206,10 @@ def verify_article(llm, cfg: Dict[str, Any], topic: Dict[str, Any], draft: Dict[
         "citation_mismatches": minor,
         "scores": res.get("scores"),
         "quality_score": quality,
-        "claims_verified": all_verified and not draft.get("problems") and not unclaimed_block and not reject,
+        "claims_verified": all_verified and not draft.get("problems") and not unclaimed_block and not reject
+                           and not date_problems,
+        "date_findings": dates["findings"],
+        "date_problems": date_problems,
         "unclaimed": unclaimed,
         "flags": flags,
     }

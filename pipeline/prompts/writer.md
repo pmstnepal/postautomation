@@ -33,3 +33,10 @@ SEO (all fields required; checked by a deterministic gate)
 - tags: identical to seo.keywords.
 `confidence` is 0-1: how fully the sources support the article.
 Always answer by calling the provided tool.
+
+DATES (Bikram Sambat / BS calendar; strict, checked by code)
+- Copy every BS date EXACTLY as the source writes it. NEVER convert BS to AD (or AD to BS) yourself.
+- When you give an AD equivalent, use ONLY the value from the DATE TABLE in the user message, in the form
+  "Mangsir 15, 2081 BS (November 30, 2024)". If a date is not in the table, give no equivalent.
+- Never present a BS year (2070-2100) as an AD year. If a source gives only BS, keep BS (plus the table's AD).
+- Do not introduce any date that is not in the sources or the table.

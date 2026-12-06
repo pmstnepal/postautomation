@@ -150,6 +150,24 @@ class PMSTAPIClient:
         self._raise_for_review_error(resp)
         return resp.json()
 
+    def list_articles_admin(self, status: str = "pending", page: int = 0, size: int = 100) -> Dict[str, Any]:
+        """GET /articles/all?status=&page=&size= (admin/moderator only), newest first. Returns the Spring page JSON."""
+        headers = self.cognito_client.get_auth_headers()
+        resp = self.session.get(f"{self.base_url}/articles/all", headers=headers, timeout=30,
+                                params={"status": status, "page": page, "size": size})
+        self._raise_for_review_error(resp)
+        return resp.json()
+
+    def put_article(self, article_id, body: Dict[str, Any]) -> Dict[str, Any]:
+        """PUT /articles/{id} (strict: raises ArticleApiError subclasses, unlike update_article). Reviewer-only.
+
+        The API requires title, slug and content on every PUT; optional fields that are omitted (or null) are
+        preserved server-side, and so is the status when `status` is omitted."""
+        headers = self.cognito_client.get_auth_headers()
+        resp = self.session.put(f"{self.base_url}/articles/{article_id}", json=body, headers=headers, timeout=30)
+        self._raise_for_review_error(resp)
+        return resp.json() if resp.content else {}
+
     def update_status(self, article_id, status: str, review_hash: str,
                       note: Optional[str] = None) -> Dict[str, Any]:
         """PATCH /articles/{id}/status {status, reviewHash[, note]}. Reviewer-only; NOT used by the poster.

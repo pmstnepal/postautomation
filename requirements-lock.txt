@@ -1217,6 +1217,10 @@ packaging==26.4 \
     --hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2 \
     --hash=sha256:c4b671c41ddb9bf26e543c37723610d28fb6bf7affc4da17cf048d419d2c062a
     # via pytest
+nepali-datetime==1.0.8.5 \
+    --hash=sha256:745093e929cfe164e1062058221e9a9eac25d89083b1b43b3bb2aa8e854f2884 \
+    --hash=sha256:adec683e06333482d31543d0d2bdf195cef12505615eaf747bcae0b82e5f6ad2
+    # via -r requirements.txt
 pillow==11.3.0 \
     --hash=sha256:023f6d2d11784a465f09fd09a34b150ea4672e85fb3d05931d89f373ab14abb2 \
     --hash=sha256:02a723e6bf909e7cea0dac1b0e0310be9d7650cd66222a5f1c571455c0a45214 \

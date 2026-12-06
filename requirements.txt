@@ -19,3 +19,4 @@ pyyaml>=6.0.1,<7
 python-slugify>=8.0.4,<10
 pytest>=8.0,<10
 googlenewsdecoder==0.2.2
+nepali-datetime>=1.0.8,<2

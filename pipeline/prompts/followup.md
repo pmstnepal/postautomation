@@ -8,3 +8,10 @@ URL and facts, and the list of NEW FACTS.
   article's facts. 150-300 words.
 - Every new fact must appear in `claims` with its source_idx like any other claim.
 - SEO rules still apply in full: the focus keyword is a natural 2-4 word search phrase appearing verbatim (whole words) in the headline or excerpt and in the first paragraph; seo.title reads like a headline, no stuffing. Focus keyword in the headline/excerpt and first paragraph (the "Update: " headline counts), seo.title <= 60 chars, description 120-160 chars, 5-8 keywords, tags = keywords.
+
+DATES (Bikram Sambat / BS calendar; strict, checked by code)
+- Copy every BS date EXACTLY as the source writes it. NEVER convert BS to AD (or AD to BS) yourself.
+- When you give an AD equivalent, use ONLY the value from the DATE TABLE in the user message, in the form
+  "Mangsir 15, 2081 BS (November 30, 2024)". If a date is not in the table, give no equivalent.
+- Never present a BS year (2070-2100) as an AD year. If a source gives only BS, keep BS (plus the table's AD).
+- Do not introduce any date that is not in the sources or the table.

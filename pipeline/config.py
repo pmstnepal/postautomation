@@ -68,10 +68,14 @@ def parse_overrides(pairs: Optional[List[str]]) -> Dict[str, Any]:
 # Dict keys under which brand-new sub-keys are legitimate (everything else must already exist in campaign.yaml).
 _OPEN_DICTS = {"prices", "source_allowlist"}
 
-LIST_KEYS = {"regions", "languages", "categories", "include_keywords", "exclude_keywords", "image_ok_domains"}
+LIST_KEYS = {"regions", "languages", "categories", "include_keywords", "exclude_keywords", "image_ok_domains",
+             "review.site_categories", "review.never_auto_categories", "review.never_auto_terms"}
 INT_KEYS = {"image_poll_timeout_s", "image_poll_interval_s","max_trust_tier", "recency_hours", "min_sources", "max_sources_per_topic", "source_token_cap",
-            "max_articles_per_run", "max_candidates", "freshness_window_days", "youtube.max_searches", "youtube.max_results"}
-FLOAT_KEYS = {"token_budget_usd_per_run", "auto_publish_threshold", "freshness_prefilter_threshold"}
+            "max_articles_per_run", "max_candidates", "freshness_window_days", "youtube.max_searches", "youtube.max_results",
+            "review.lookback_hours", "review.max_articles", "review.max_publish_per_day", "review.min_age_minutes",
+            "review.corroboration_recency_hours"}
+FLOAT_KEYS = {"token_budget_usd_per_run", "auto_publish_threshold", "freshness_prefilter_threshold",
+              "review.shingle_overlap_max", "review.max_removed_fraction"}
 BOOL_KEYS = {"dry_run", "allow_follow_ups", "youtube.enabled"}
 DATE_KEYS = {"experiment_start", "experiment_end"}
 

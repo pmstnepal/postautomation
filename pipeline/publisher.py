@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
-from . import freshness
+from . import freshness, nepali_dates
 import bleach
 import requests
 from bs4 import BeautifulSoup
@@ -318,6 +318,9 @@ def gate_check(cfg: Dict[str, Any], article: Dict[str, Any], decisions: Dict[str
     v = article.get("verification")
     if not v or not v.get("claims_verified") or v.get("follow_up_rejected"):
         return "verifier result missing or not passed"
+    dp = nepali_dates.check_draft(nepali_dates.payload_fields(payload), nepali_dates.source_texts(sources))["problems"]
+    if dp:
+        return "date: " + "; ".join(nepali_dates.describe_problem(p) for p in dp[:3])
     content = payload.get("content") or ""
     if 'class="pmst-sources"' not in content or AI_DISCLOSURE not in content:
         return "sources footer / AI disclosure missing"

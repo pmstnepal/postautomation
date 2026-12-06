@@ -10,14 +10,14 @@ Every run executes these seven stages, in this order. None can be skipped by con
 2. **gather** - resolve and fetch allowlisted sources (>= `min_sources` syndication groups) -> `gather.json`
 3. **freshness** - NEW / DUPLICATE / FOLLOW_UP per topic -> `freshness.json`
 4. **write** - draft articles; refuses topics without a NEW/FOLLOW_UP verdict; runs the publisher's deterministic SEO check on each draft and makes ONE retry call with the failing rule(s) if it fails (`seo_retry: none|fixed|failed` in `write.json` and counts in `summary.json`; a still-failing draft is kept and the publish gate refuses it) -> `write.json`
-5. **verify** - fact-check claims and score quality -> `verify.json`
+5. **verify** - fact-check claims and score quality; deterministic Bikram Sambat date check (`pipeline/nepali_dates.py`: every date in title/excerpt/body/SEO fields must be in or derivable from the cited sources, every BS<->AD pair must match the converter exactly, no BS-range year used as AD; findings in `date_findings`/`date_problems`, any problem fails verification) -> `verify.json`
 6. **media** - licensed image or title card -> `media.json`
 7. **publish** - gated POST as `pending` -> `publish.json`
 
 `--stage N` (1-7) redoes only stage N and requires valid files for stages 1..N-1, otherwise exit 1 with a message.
 Publish refuses (listed in `summary.json` `gate_refusals` with the reason) any draft lacking: a freshness verdict
 (NEW/FOLLOW_UP), >= `min_sources` syndication groups from allowlisted domains, a passed verifier result, the sources
-footer + AI disclosure, status `pending`, or complete SEO (SEO title <= 60, description 120-160, focus keyword in headline/excerpt and first paragraph, 5-8 tags of 2-50 chars, excerpt; deterministic, produced in `write`, checked in `publish`; canonical terms in `config/keyword_map.yaml`). `summary.json` `flow` lists `{stage, status, started, ended}` per stage.
+footer + AI disclosure, status `pending`, or complete SEO (SEO title <= 60, description 120-160, focus keyword in headline/excerpt and first paragraph, 5-8 tags of 2-50 chars, excerpt; deterministic, produced in `write`, checked in `publish`; canonical terms in `config/keyword_map.yaml`), or correct dates (`date: ...` refusal: wrong BS<->AD pair, BS year used as AD, date not in the sources). `summary.json` `flow` lists `{stage, status, started, ended}` per stage.
 Trust: `config/campaign.yaml` `source_allowlist` (+ profile overrides) is the only trust source; `config/sources.json`
 is legacy-scraper selectors only.
 
@@ -57,7 +57,7 @@ stops the run with an error naming the path.
 | File (default) | Override env var | Keys |
 |---|---|---|
 | `newsdesk.env` (poster bot, role user, server forces pending) | `PMST_POSTER_CREDENTIALS_FILE` | `COGNITO_USERNAME`, `COGNITO_PASSWORD` |
-| `reviewbot.env` (reviewer, Phase 2, not used yet) | `PMST_REVIEWER_CREDENTIALS_FILE` | `COGNITO_USERNAME`, `COGNITO_PASSWORD` |
+| `reviewbot.env` (reviewer, `pipeline.review`) | `PMST_REVIEWER_CREDENTIALS_FILE` | `COGNITO_USERNAME`, `COGNITO_PASSWORD` |
 | `anthropic.env` | `PMST_ANTHROPIC_KEY_FILE` | `ANTHROPIC_API_KEY` |
 | `youtube.env` (optional: absent = YouTube sources skipped) | `PMST_YOUTUBE_KEY_FILE` | `YOUTUBE_API_KEY` |
 
@@ -98,3 +98,49 @@ Remove with `schtasks /Delete /TN "PMST News Pipeline" /F`. Create the venv firs
 ### Scheduling
 
 Runs locally via `run_pipeline.bat` + Windows Task Scheduler (see above). No GitHub Actions workflow runs the pipeline; credentials stay local only. `runs/` is never committed.
+
+
+### Bikram Sambat (BS) dates (`pipeline/nepali_dates.py`)
+
+Owner rule 2026-12-06: no wrong date is ever published. LLMs never convert BS to AD. One deterministic converter
+(`nepali-datetime`, BS 1975-2100; anchors tested: 1 Baisakh 2081 = 2024-04-13, 2082 = 2025-04-14, 2080 = 2023-04-14).
+`detect_dates` finds BS and AD dates (Devanagari/Latin digits and month names; 4-digit years >= 2070 are BS unless marked AD).
+- **writer** gets a code-built DATE TABLE from the sources and must copy BS exactly, use only table AD values, format
+  `Mangsir 15, 2081 BS (November 30, 2024)`.
+- **verifier + publish gate** refuse: a date not in/derivable from the cited sources, a BS<->AD pair that differs from the
+  converter, a BS-range year used as AD.
+- **reviewer**: bot post with a wrong AD value -> only that AD span is replaced with the converter value (reason recorded);
+  human post -> hold with the found text and the expected value; the body is never edited.
+
+## Reviewer (Phase 2, moderator bot)
+
+    run_review.bat --target prod --advisory                       # default mode: report only, writes nothing
+    run_review.bat --target prod --enforce --ids <id,...>         # edits (SEO fields / flagged sentences) and publishes
+    python -m pipeline.review --target local [--advisory | --enforce] [--ids a,b] [--lookback-hours 48] [--max N]
+
+Logs in as the review bot (`reviewbot.env`, role moderator; the newsdesk file is never read). `--target prod` and `--enforce`
+must be explicit; the default is `local` + advisory. Exit codes 0 ok, 1 input/login, 2 budget.
+- **Scope:** `GET /articles/all?status=pending` created within `--lookback-hours` (`review.lookback_hours`, 48) and never
+  reviewed before (`runs/review_history.json`; once reviewed = out forever, even if still pending or edited). `--ids` skips
+  the lookback only (still pending, still never reviewed). Advisory runs record separately and never mark reviewed.
+- **Per article:** `GET /articles/id/{id}` (keep `reviewHash`); bot = author `PMST US-Nepal`, else human.
+  Deterministic gates for both: category in `review.site_categories`, no `exclude_keywords`, SEO contract (same
+  `publisher.seo_check`), never-auto topics (politics, crime, health, deaths: `review.never_auto_categories/terms` + the
+  model's `topic_class`), dates (above), freshness vs the live site (reuses `pipeline/freshness.py`).
+  Bot: sources footer with >= `min_sources` allowlisted independent sources that still load, AI disclosure, image credit
+  (an imageKey with no credit is accepted only as a branded card, flagged), Haiku re-checks every sentence against the
+  re-fetched sources (`supported / supported_other_source / unsupported / contradicted`).
+  Human: Haiku extracts key claims, Google News (both editions) is searched for independent allowlisted coverage, each claim is
+  corroborated / uncorroborated / contradicted; copying (5-word shingle overlap >= `review.shingle_overlap_max` 0.6) and
+  external-image credit are gates. Prompt: `pipeline/prompts/reviewer.md` (never the writer/verifier prompts).
+- **Decisions:** `publish` (all gates pass), `fix_then_publish`, `hold` (leave pending with the report; nothing is ever
+  rejected or deleted). Contradicted, uncorroborated key claim, never-auto topic, any failed non-fixable gate or any error -> hold.
+- **Allowed fixes (enforce only; advisory lists them as proposed):** bot - remove ONLY sentences flagged unsupported (exact
+  text, <= `review.max_removed_fraction` of the body), replace a wrong AD date value, rewrite seoTitle/seoDescription/
+  seoFocusKeyword/tags (headline only if needed for the focus-keyword rule); human - ONLY seoTitle/seoDescription/
+  seoFocusKeyword/tags. Every fix carries a reason. Applied with `PUT /articles/{id}` (status untouched, changed fields +
+  title/slug/content), then re-GET (new hash), all gates again, re-GET + hash compare, `PATCH /articles/{id}/status`. A 409
+  CONTENT_CHANGED or a hash drift stops that article (recorded, never retried).
+- **Limits:** `review.max_publish_per_day` (5, UTC day), `review.min_age_minutes` (0). Deferred (cap/age) and errored
+  articles are not recorded as reviewed.
+- **Reports:** `runs/review_<run_id>/{review.json,report.md,usage.json,config.json}` + one summary line per article on stdout.

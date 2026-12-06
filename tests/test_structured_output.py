@@ -48,7 +48,8 @@ def test_request_shape_and_parse():
 
 
 def test_effort_defaults():
-    assert cfg()["models"]["effort"] == {"scout": "low", "freshness": "low", "verifier": "medium", "writer": "medium"}
+    assert cfg()["models"]["effort"] == {"scout": "low", "freshness": "low", "verifier": "medium", "writer": "medium",
+                                           "reviewer": "medium"}
 
 
 def test_refusal_is_error_and_content_not_parsed():
