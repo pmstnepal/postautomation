@@ -9,7 +9,10 @@ languages: [en]              # en | ne ; the writer uses languages[0]
 categories: [nepal-news, entertainment, sports]
 # Owner decision 2026-12-06: search Google News in every listed edition (gl:lang), merged per keyword.
 google_news_editions: [US:en, NP:en]
-include_keywords: ["Nepal", "Nepali"]
+# The first 6 entries are also the Google News search terms (each searched in every edition above);
+# the whole list filters Google Trends items. Owner decision 2026-12-06: broadened from Nepal/Nepali
+# after dry run 20261206T202216Z found no topic with 2 independent trusted sources.
+include_keywords: ["Nepal", "Nepali", "Nepal cricket", "Kathmandu", "Nepali community", "Nepali film"]
 exclude_keywords: ["obituary", "crime scene", "nsfw"]
 # domain -> trust tier (1 best). The ONLY trust source for the pipeline (owner decision 2026-12-06):
 # config/sources.json is legacy-scraper CSS selectors only and is NOT merged. Profiles may override entries.
