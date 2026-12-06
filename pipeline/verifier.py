@@ -15,14 +15,21 @@ LENSES = {"accuracy": 0.35, "attribution": 0.20, "neutrality": 0.15, "clarity": 
 UNCLAIMED_PENALTY = 5.0       # quality points per unclaimed number/name
 UNCLAIMED_PENALTY_CAP = 30.0
 
+VERDICTS = ("supported", "supported_other_source", "unsupported", "contradicted")
+PASSING = ("supported", "supported_other_source")
+MAX_UNCLAIMED_NUMERIC = 2     # default; cfg["max_unclaimed_numeric"] overrides. >max genuine numbers -> not verified
+BRAND_NAMES = ("PMST US-Nepal", "PMST", "US-Nepal")
+
 VERIFY_SCHEMA = {
     "type": "object",
     "properties": {
         "claims": {"type": "array",
                    "items": {"type": "object",
-                             "properties": {"index": {"type": "integer"}, "supported": {"type": "boolean"},
-                                            "note": {"type": ["string", "null"]}},
-                             "required": ["index", "supported", "note"],
+                             "properties": {"index": {"type": "integer"},
+                                            "verdict": {"type": "string", "enum": list(VERDICTS)},
+                                            "supporting_source_idx": {"type": "array", "items": {"type": "integer"}},
+                                            "note": {"type": "string"}},
+                             "required": ["index", "verdict", "supporting_source_idx", "note"],
                              "additionalProperties": False}},
         "scores": {"type": "object",
                    "properties": {k: {"type": "number"} for k in LENSES},
@@ -63,6 +70,26 @@ def compute_quality(scores: Dict[str, Any]) -> float:
     return round(sum(max(0.0, min(100.0, safe_float(scores.get(k)))) * w for k, w in LENSES.items()), 1)
 
 
+def aggregate_claims(raw_claims: List[Any], n_claims: int):
+    """-> (claims_ok, minor_flags, failing). A claim passes on supported / supported_other_source.
+    Missing, malformed or unknown verdicts fail closed (as unsupported); contradicted always blocks."""
+    by_idx: Dict[int, Dict[str, Any]] = {}
+    for c in raw_claims:
+        if isinstance(c, dict):
+            by_idx[safe_int(c.get("index"))] = c
+    minor, failing = [], []
+    for i in range(n_claims):
+        c = by_idx.get(i)
+        v = c.get("verdict") if c else None
+        if v == "supported_other_source":
+            minor.append(f"citation mismatch: claim {i} supported by source(s) {c.get('supporting_source_idx') or '?'}, "
+                         f"not the cited one")
+        elif v == "contradicted" or v not in PASSING:
+            failing.append({"index": i, "verdict": v if v in VERDICTS else "unsupported",
+                            "note": str((c or {}).get("note") or "no verdict returned")[:300]})
+    return bool(n_claims) and not failing, minor, failing
+
+
 # ---- unclaimed-fact post-check -------------------------------------------------------
 
 _NUM_RE = re.compile(r"\d[\d,]*(?:\.\d+)?%?")
@@ -70,16 +97,37 @@ _NAME_RE = re.compile(r"[A-Z][A-Za-z'’-]+(?:\s+[A-Z][A-Za-z'’-]+)*")
 _COMMON_CAPS = {"the", "a", "an", "in", "on", "at", "monday", "tuesday", "wednesday", "thursday", "friday",
                 "saturday", "sunday", "january", "february", "march", "april", "may", "june", "july", "august",
                 "september", "october", "november", "december", "according", "he", "she", "it", "they", "this",
-                "that", "these", "those", "however", "but", "and"}
+                "that", "these", "those", "however", "but", "and", "left-arm", "right-arm", "left-handed",
+                "right-handed", "left-hand", "right-hand", "man", "post", "times", "news", "report", "reports"}
+
+
+def _squash(s: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", s.lower())
 
 
 def _norm_num(n: str) -> str:
     return n.replace(",", "").rstrip(".")
 
 
-def find_unclaimed(draft: Dict[str, Any], exempt_text: str = "") -> List[str]:
-    """Numbers and capitalised names that appear in the article html but in none of its claims.
-    exempt_text (publisher names, topic, keyword) is allowed without a claim. Deliberately simple, ASCII only."""
+def outlet_keys(sources: List[Dict[str, Any]], extra_names=(), allow_domains=()) -> set:
+    """Squashed outlet identifiers: publisher names, domain stems, allowlist names, brand."""
+    keys = set()
+    for name in list(extra_names) + list(BRAND_NAMES):
+        keys.add(_squash(name))
+    for s in sources:
+        for v in (s.get("publisher"), s.get("domain")):
+            if v:
+                keys.add(_squash(str(v)))
+                keys.add(_squash(str(v).split(".")[0]))
+    for d in allow_domains:
+        keys.add(_squash(str(d).split(".")[0]))
+    keys.discard("")
+    return {k[3:] if k.startswith("the") and len(k) > 6 else k for k in keys} | keys
+
+
+def find_unclaimed(draft: Dict[str, Any], exempt_text: str = "", outlets=frozenset()) -> List[str]:
+    """Numbers and multi-word proper names in the article html that appear in none of its claims.
+    Outlet/brand names (outlets, squashed keys), exempt_text, common words and words used in any claim are allowed."""
     text = BeautifulSoup(str(draft.get("html") or ""), "lxml").get_text(" ")
     claims = [c for c in (draft.get("claims") or []) if isinstance(c, dict)]
     blob = " ".join(str(c.get("text", "")) for c in claims).lower()
@@ -96,8 +144,11 @@ def find_unclaimed(draft: Dict[str, Any], exempt_text: str = "") -> List[str]:
         words = sentence.split(" ", 1)
         rest = words[1] if len(words) > 1 else ""  # skip the sentence-initial word (always capitalised)
         for m in _NAME_RE.findall(rest):
+            key = _squash(m)
+            if key in outlets or (key.startswith("the") and key[3:] in outlets):
+                continue
             parts = [w for w in re.findall(r"[A-Za-z'’-]+", m) if w.lower() not in _COMMON_CAPS]
-            if parts and any(w.lower() not in allowed_words for w in parts):
+            if len(parts) >= 2 and any(w.lower() not in allowed_words for w in parts):
                 label = f"name {m}"
                 if label not in out:
                     out.append(label)
@@ -125,15 +176,18 @@ def verify_article(llm, cfg: Dict[str, Any], topic: Dict[str, Any], draft: Dict[
                         "Verify each claim and score the article.", VERIFY_SCHEMA, max_tokens=2500,
                         label=f"verifier:{topic['topic'][:30]}", role="verifier")
     raw_claims = [c for c in res.get("claims", []) if isinstance(c, dict)]
-    verdicts = {safe_int(c.get("index")): bool(c.get("supported")) for c in raw_claims}
-    all_verified = bool(draft["claims"]) and all(verdicts.get(i, False) for i in range(len(draft["claims"])))
+    all_verified, minor, failing = aggregate_claims(raw_claims, len(draft["claims"]))
     quality = compute_quality(res.get("scores"))
-    flags = [str(f) for f in res.get("flags", [])]
+    flags = [str(f) for f in res.get("flags", [])] + minor
+    for f in failing:
+        flags.append(f"claim {f['index']} {f['verdict']}: {f['note']}")
 
     exempt = " ".join([str(topic.get("topic", "")), str(topic.get("focus_keyword", ""))]
                       + [str(s.get("publisher") or "") for s in topic["sources"]]
                       + [str(s.get("domain") or "") for s in topic["sources"]])
-    unclaimed = find_unclaimed(draft, exempt)
+    unclaimed = find_unclaimed(draft, exempt, outlet_keys(topic["sources"]))
+    n_num = sum(1 for u in unclaimed if u.startswith("number "))
+    unclaimed_block = n_num > int(cfg.get("max_unclaimed_numeric", MAX_UNCLAIMED_NUMERIC))
     if unclaimed:
         quality = round(max(0.0, quality - min(UNCLAIMED_PENALTY_CAP, UNCLAIMED_PENALTY * len(unclaimed))), 1)
         flags.append("unclaimed facts in article body: " + "; ".join(unclaimed[:10]))
@@ -143,9 +197,11 @@ def verify_article(llm, cfg: Dict[str, Any], topic: Dict[str, Any], draft: Dict[
     return {
         "follow_up_rejected": reject,
         "claims": raw_claims,
+        "failing_claims": failing,
+        "citation_mismatches": minor,
         "scores": res.get("scores"),
         "quality_score": quality,
-        "claims_verified": all_verified and not draft.get("problems") and not unclaimed and not reject,
+        "claims_verified": all_verified and not draft.get("problems") and not unclaimed_block and not reject,
         "unclaimed": unclaimed,
         "flags": flags,
     }

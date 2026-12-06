@@ -36,7 +36,7 @@ class FakeLLM:
             return {"title": "Quake in Kathmandu", "excerpt": "e", "html": "<p>Quake killed 12 people in Kathmandu.</p>",
                     "claims": [{"text": "Quake killed 12 people in Kathmandu.", "source_idx": 0}],
                     "seo": {"title": "t", "description": "d", "focus_keyword": "k"}, "confidence": 0.9}
-        return {"claims": [{"index": 0, "supported": True}],
+        return {"claims": [{"index": 0, "verdict": "supported", "supporting_source_idx": [0], "note": "ok"}],
                 "scores": {k: 90 for k in verifier.LENSES}, "flags": []}
 
 

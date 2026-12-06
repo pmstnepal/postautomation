@@ -202,6 +202,18 @@ def preview_html(payload: Dict[str, Any], meta: Dict[str, Any]) -> str:
             f"{payload['content']}")
 
 
+def refused_preview_html(payload: Dict[str, Any], reasons: List[str], verification: Optional[Dict[str, Any]]) -> str:
+    """Dry-run only: the draft with a red banner. Never used for posting."""
+    v = verification or {}
+    items = [f"gate: {r}" for r in reasons]
+    items += [f"failing claim {c.get('index')} ({c.get('verdict')}): {c.get('note')}" for c in v.get("failing_claims", [])]
+    items += [str(f) for f in v.get("flags", [])]
+    lis = "".join(f"<li>{htmllib.escape(str(i))}</li>" for i in items)
+    banner = ("<div style='background:#c00;color:#fff;padding:12px;font:bold 18px sans-serif'>"
+              f"REFUSED &mdash; not publishable<ul style='font-weight:normal;font-size:14px'>{lis}</ul></div>")
+    return preview_html(payload, {"refused": True, "quality_score": v.get("quality_score")}).replace("<pre", banner + "<pre", 1)
+
+
 def gate_check(cfg: Dict[str, Any], article: Dict[str, Any], decisions: Dict[str, Any], payload: Dict[str, Any],
                allow: Dict[str, int]) -> Optional[str]:
     """Mandatory publish gates. Returns the refusal reason, or None when every gate passes."""
@@ -253,6 +265,11 @@ def publish_all(ctx, api=None, env=None) -> Dict[str, Any]:
         topic = article["topic"]
         ext = article_ext_id(topic)
         if article["draft"].get("problems"):
+            if ctx.dry_run:
+                pl = build_payload(cfg, article, media_items.get(topic["topic"], {}), POSTER_STATUS)
+                (ctx.run_dir / f"preview_{pl['slug']}.html").write_text(
+                    refused_preview_html(pl, [str(p) for p in article["draft"]["problems"]], article.get("verification")),
+                    encoding="utf-8")
             results.append({"topic": topic["topic"], "result": "skipped", "reason": article["draft"]["problems"]})
             continue
         if ext in state:
@@ -269,6 +286,9 @@ def publish_all(ctx, api=None, env=None) -> Dict[str, Any]:
         if why:
             log.warning("publish gate refused %r: %s", topic["topic"], why)
             refusals.append({"topic": topic["topic"], "reason": why})
+            if ctx.dry_run:
+                (ctx.run_dir / f"preview_{slug}.html").write_text(
+                    refused_preview_html(payload, [why], article.get("verification")), encoding="utf-8")
             results.append({"topic": topic["topic"], "result": "refused", "reason": why})
             continue
         meta = {"external_id": ext, "status": status, "quality_score": article["verification"]["quality_score"],

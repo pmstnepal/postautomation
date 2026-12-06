@@ -294,7 +294,7 @@ class FakeLLM:
             return {"title": "T", "excerpt": "e", "html": "<p>Quake killed 12 people in Kathmandu.</p>",
                     "claims": [{"text": "Quake killed 12 people in Kathmandu.", "source_idx": 0}],
                     "seo": {"title": "t", "description": "d", "focus_keyword": "k"}, "confidence": 0.9}
-        return {"claims": [{"index": 0, "supported": True}],
+        return {"claims": [{"index": 0, "verdict": "supported", "supporting_source_idx": [0], "note": "ok"}],
                 "scores": {k: 90 for k in verifier.LENSES}, "flags": []}
 
 
@@ -332,7 +332,7 @@ def test_stage3_budget_exceeded_still_propagates(tmp_path):
 def test_verifier_tolerates_null_scores_and_bad_index():
     class L:
         def call_tool(self, *a, **k):
-            return {"claims": [{"index": "x", "supported": True}, {"index": 0, "supported": True}],
+            return {"claims": [{"index": "x", "supported": True}, {"index": 0, "verdict": "supported", "supporting_source_idx": [0], "note": "ok"}],
                     "scores": {"accuracy": None, "attribution": "80"}, "flags": []}
     draft = {"title": "T", "html": "<p>Quake killed 12 people in Kathmandu.</p>",
              "claims": [{"text": "Quake killed 12 people in Kathmandu.", "source_idx": 0}], "problems": []}
@@ -461,11 +461,13 @@ def test_find_unclaimed_numbers_and_names():
 def test_unclaimed_facts_lower_score_and_unverify():
     class L:
         def call_tool(self, *a, **k):
-            return {"claims": [{"index": 0, "supported": True}], "scores": {k_: 100 for k_ in verifier.LENSES}, "flags": []}
+            return {"claims": [{"index": 0, "verdict": "supported", "supporting_source_idx": [0], "note": "ok"}], "scores": {k_: 100 for k_ in verifier.LENSES}, "flags": []}
     draft = {"title": "T", "html": "<p>Quake killed 12 people. Damage reached 900 million dollars.</p>",
              "claims": [{"text": "Quake killed 12 people.", "source_idx": 0}], "problems": []}
     v = verifier.verify_article(L(), cfg(), GATHER_TOPIC, draft)
-    assert v["claims_verified"] is False and v["quality_score"] < 100 and v["unclaimed"]
+    assert v["claims_verified"] is True and v["quality_score"] < 100 and v["unclaimed"]  # 1 number <= max 2
+    v = verifier.verify_article(L(), cfg(max_unclaimed_numeric=0), GATHER_TOPIC, draft)
+    assert v["claims_verified"] is False
     assert any("unclaimed" in f for f in v["flags"])
     ok = dict(draft, html="<p>Quake killed 12 people.</p>")
     v2 = verifier.verify_article(L(), cfg(), GATHER_TOPIC, ok)
