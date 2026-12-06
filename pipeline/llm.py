@@ -1,4 +1,4 @@
-"""Anthropic SDK wrapper: forced tool_use for structured JSON, prompt caching, cost tracking + budget abort."""
+"""Anthropic SDK wrapper: structured outputs (json_schema) for JSON, prompt caching, cost tracking + budget abort."""
 import json
 import logging
 from pathlib import Path
@@ -8,8 +8,16 @@ log = logging.getLogger(__name__)
 PROMPTS_DIR = Path(__file__).parent / "prompts"
 
 
+MAX_TOKENS = 16000
+DEFAULT_EFFORT = "low"
+
+
 class BudgetExceeded(RuntimeError):
     pass
+
+
+class ModelRefusal(RuntimeError):
+    """stop_reason == 'refusal': recorded by the stage as a per-topic failure."""
 
 
 def load_prompt(name: str) -> str:
@@ -57,18 +65,23 @@ class LLM:
                 encoding="utf-8")
 
     def call_tool(self, model: str, static_system: str, user: str, tool_name: str, tool_description: str,
-                  schema: Dict[str, Any], max_tokens: int = 4096, label: str = "") -> Dict[str, Any]:
+                  schema: Dict[str, Any], max_tokens: int = 4096, label: str = "",
+                  role: str = "scout") -> Dict[str, Any]:
         if self.spent >= self.budget:
             raise BudgetExceeded(f"Budget ${self.budget:.2f} already reached (${self.spent:.4f})")
         if not self.prices.get(model):  # fail fast: never make a call we cannot meter
             raise BudgetExceeded(f"No price entry for model {model!r} in config 'prices'; refusing to run unmetered")
+        effort = (self.cfg.get("models", {}).get("effort") or {}).get(role, DEFAULT_EFFORT)
+        # Structured outputs (output_config.format), not forced tool_choice: Sonnet/Opus 5.x reject forced tools.
+        # No thinking param (adaptive by default), no temperature/top_p/top_k, no assistant prefill.
+        # Thinking tokens are billed as output, so keep generous room: floor max_tokens at MAX_TOKENS.
+        max_tokens = max(int(max_tokens), MAX_TOKENS)
         resp = self.client.messages.create(
             model=model,
             max_tokens=max_tokens,
             system=[{"type": "text", "text": static_system, "cache_control": {"type": "ephemeral"}}],
-            tools=[{"name": tool_name, "description": tool_description, "input_schema": schema}],
-            tool_choice={"type": "tool", "name": tool_name},
             messages=[{"role": "user", "content": user}],
+            output_config={"effort": effort, "format": {"type": "json_schema", "schema": schema}},
         )
         u = resp.usage
         usage = {k: int(getattr(u, k, 0) or 0) for k in
@@ -80,9 +93,20 @@ class LLM:
         if self.spent > self.budget:
             # The call already happened and was paid for: keep its result, stop before the NEXT call.
             log.warning("Budget exceeded after this call ($%.4f > $%.2f); next call will abort", self.spent, self.budget)
-        if getattr(resp, "stop_reason", None) == "max_tokens":
-            raise RuntimeError(f"{tool_name}: output truncated at max_tokens={max_tokens}")
-        for block in resp.content:
-            if getattr(block, "type", None) == "tool_use" and block.name == tool_name:
-                return dict(block.input)
-        raise RuntimeError(f"{tool_name}: no tool_use block in response")
+        stop = getattr(resp, "stop_reason", None)
+        if stop == "refusal":  # check before touching content; never parse partial output
+            sd = getattr(resp, "stop_details", None)
+            cat = getattr(sd, "category", None) if sd is not None else None
+            raise ModelRefusal(f"{tool_name}: model refused (category={cat or 'unknown'})")
+        if stop == "max_tokens":
+            raise RuntimeError(f"{tool_name}: truncated at max_tokens={max_tokens}")
+        text = next((b.text for b in resp.content if getattr(b, "type", None) == "text"), None)
+        if text is None:
+            raise RuntimeError(f"{tool_name}: no text block in response")
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError as e:
+            raise RuntimeError(f"{tool_name}: response is not valid JSON ({e.msg})") from None
+        if not isinstance(data, dict):
+            raise RuntimeError(f"{tool_name}: response JSON is not an object")
+        return data

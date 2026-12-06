@@ -1,6 +1,6 @@
 # Entertainment Content Automation Plan
 
-> **Status 2026-11-21:** v2 pipeline (Anthropic) exists only uncommitted in the working tree; never run end-to-end; nothing scheduled. Plan: roadmap P0–P4 in `D:/pmstmigrate/src/doc/pmst-roadmap.md` §3.
+~~> **Status 2026-11-21:** v2 pipeline (Anthropic) exists only uncommitted in the working tree; never run end-to-end; nothing scheduled. Plan: roadmap P0–P4 in `D:/pmstmigrate/src/doc/pmst-roadmap.md` §3.~~ **Corrected 2026-12-06:** v2 is committed and pushed on `feature/postautomation` (`72e5ad6`, `694791c`, `f05dd1c`); dry runs only, 0 drafts; no live post; nothing scheduled. Current status: "Status 2026-12-06" at the end of this file and handbook §13.3 (reason: committed and pushed).
 
 ## Overview
 
@@ -282,16 +282,28 @@ For issues or questions:
 
 ## Status (news pipeline v2)
 
-Built (Phase 1 + 2, uncommitted on branch `feature/postautomation`):
+~~Built (Phase 1 + 2, uncommitted on branch `feature/postautomation`):~~ **Corrected 2026-12-06:** committed and pushed on `feature/postautomation` (reason: committed and pushed). Built:
 - `pipeline/` package: config layering, trend scout (Trends RSS, News RSS, YouTube; one Haiku scoring call), source gatherer
   (allowlist + trust_tier, trafilatura, SSRF guard), writer (Sonnet) + verifier (Haiku), media (og:image + credit, optional
   Pillow brand layout, `/media/upload`), publisher (sha256 external_id, deterministic slug, bleach, Sources footer + AI disclosure,
   pending-by-default, auto-publish gate, 409 = already posted).
 - Legacy fixes: absolute imports and deterministic slug in `pmst_api.py`, sha256 dedup in `news_scraper.py`, `video_filters` key,
   Cognito region env + `SECRET_HASH`, DALL-E removed from `main.py` (`ContentProcessor` still uses OpenAI; not migrated).
-- Scheduling: `run_pipeline.bat` + Windows Task Scheduler (local only, see README).
+- Scheduling: `run_pipeline.bat` (manual, local only, see README). **Not scheduled:** no Task Scheduler entry is verified, and the owner has not approved a live schedule.
 - Tests: `tests/` (pytest).
 
 Not done / unverified: end-to-end run against a live API and live LLM; Google News RSS link resolution (redirect wrappers) is
 best-effort; Phase 3 (structured sources in API, ~~V9 migration~~ — **Corrected 2026-11-21:** V10 or later (reason: V9 is taken by V9__codify_user_profile_detail_columns.sql)); Message Batches API; Nepali (`ne`) output quality review;
 `main.py` legacy path still posts `status: published`.
+
+### Status 2026-12-06 (mandatory flow, gates, freshness; commit `f05dd1c`)
+
+- **Mandatory 7-stage flow** (`pipeline/flow.py` `STAGES`): scout, gather, freshness, write, verify, media, publish. No stage is skippable, dry runs included. `--stage` resume requires valid earlier stage files. `summary.json` records `flow` and `gate_refusals`.
+- **Publisher gates:** freshness verdict NEW or FOLLOW_UP; an allowlisted source with at least `min_sources` independent syndication groups (republished AP, Reuters or AFP copies count as one, `pipeline/syndication.py`); verifier passed; Sources footer and AI disclosure; status `pending`.
+- **Freshness stage:** `runs/content_history.json` (90 days; dry-run entries are flagged and never block a real post), live site search, and the bot's own pending posts. DUPLICATE is skipped. FOLLOW_UP only with new facts and a newer source ("Update:" title, linking to the earlier article's own slug).
+- **Sources:** trust comes only from `config/campaign.yaml` `source_allowlist` (owner list 2026-12-06). `config/sources.json` holds scraper selectors only and grants no trust. onlinekhabar.com (www), ekantipur, setopati and ratopati are not trusted.
+- **Google News:** searched in US and Nepal English editions. Decoder: googlenewsdecoder 0.2.x returns `success` (the code checked `status`); calls are rate-limited. The run summary records `rejected_domains`, decoder failures and per-feed `candidate_counts`. Not yet proven on a live run.
+- **Dry runs:** `20261206T191329Z` ($0.0037) and `20261206T191831Z` ($0.0026) produced 0 drafts (candidate sources not allowlisted; decoder bug, now fixed). Google Trends US and NP: 20 items, all removed by the Nepal/Nepali include filter (owner decision: keep the filter).
+- **Tests:** 150 pass (owner report 2026-12-06; not re-run during this doc sync).
+- **Uncommitted (not reviewed by this sync):** `config/campaign.yaml` (per-stage `models.effort`; `prices` changed to 2026-12-06 Anthropic pricing), `pipeline/llm.py`, `pipeline/verifier.py`, `pipeline/writer.py`, `pipeline/trend_scout.py`, `pipeline/freshness.py`, three tests, and untracked `tests/test_structured_output.py`. Commit or revert is the owner's decision.
+- **Not done:** dry run 3 (owner-approved, not run); one live pending post with `--max-posts 1` (owner approval); reviewer Phase 2 (advisory first). Handbook: `D:/pmstmigrate/src/doc/PMST-HANDBOOK.md` §13.3.

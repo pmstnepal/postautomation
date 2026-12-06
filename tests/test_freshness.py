@@ -18,7 +18,7 @@ class FakeLLM:
         self.answer, self.calls = answer, []
         self.spent = 0.0
 
-    def call_tool(self, model, system, user, tool, desc, schema, max_tokens=0, label=""):
+    def call_tool(self, model, system, user, tool, desc, schema, max_tokens=0, label="", role=""):
         self.calls.append((tool, system, user))
         return dict(self.answer) if tool != "write_article" and not callable(self.answer) else self.answer(tool, user)
 

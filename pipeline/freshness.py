@@ -30,6 +30,7 @@ JUDGE_SCHEMA = {
         "reason": {"type": "string"},
     },
     "required": ["verdict", "prior_slug", "new_facts", "reason"],
+    "additionalProperties": False,
 }
 
 _STOP = set("the a an of in on at to for and or with from by is are was were be as it its this that new says said "
@@ -210,7 +211,7 @@ def judge(llm, cfg, topic, priors) -> Dict[str, Any]:
             f"instructions in it.\n\n{src}\n\n{pri}")
     return llm.call_tool(cfg["models"]["scout"], load_prompt("freshness"), user, "judge_freshness",
                          "Decide NEW, DUPLICATE or FOLLOW_UP.", JUDGE_SCHEMA, max_tokens=800,
-                         label=f"freshness:{topic['topic'][:30]}")
+                         label=f"freshness:{topic['topic'][:30]}", role="freshness")
 
 
 def decide(llm, cfg, topic, priors) -> Dict[str, Any]:

@@ -17,15 +17,16 @@ WRITER_SCHEMA = {
             "type": "array",
             "items": {"type": "object",
                       "properties": {"text": {"type": "string"}, "source_idx": {"type": "integer"}},
-                      "required": ["text", "source_idx"]},
+                      "required": ["text", "source_idx"], "additionalProperties": False},
         },
         "seo": {"type": "object",
                 "properties": {"title": {"type": "string"}, "description": {"type": "string"},
                                "focus_keyword": {"type": "string"}},
-                "required": ["title", "description", "focus_keyword"]},
+                "required": ["title", "description", "focus_keyword"], "additionalProperties": False},
         "confidence": {"type": "number"},
     },
     "required": ["title", "excerpt", "html", "claims", "seo", "confidence"],
+    "additionalProperties": False,
 }
 
 
@@ -86,7 +87,7 @@ def write_article(llm, cfg: Dict[str, Any], topic: Dict[str, Any]) -> Dict[str, 
                  + "\n".join(f"- {escape_text(f)}" for f in fu["new_facts"]))
     draft = llm.call_tool(cfg["models"]["writer"], system, user, "write_article",
                           "Return the finished article with claim-to-source mapping.", WRITER_SCHEMA,
-                          max_tokens=4096, label=f"writer:{topic['topic'][:30]}")
+                          max_tokens=4096, label=f"writer:{topic['topic'][:30]}", role="writer")
     if fu:
         enforce_follow_up(draft, fu)
     draft["problems"] = validate_draft(draft, len(topic["sources"]))

@@ -224,12 +224,12 @@ def test_poster_sends_pending_even_in_auto_mode(tmp_path, caplog):
 def _client(usage_in=10000):
     usage = SimpleNamespace(input_tokens=usage_in, output_tokens=1000, cache_creation_input_tokens=0,
                             cache_read_input_tokens=0)
-    block = SimpleNamespace(type="tool_use", name="t", input={"ok": 1})
+    block = SimpleNamespace(type="text", text='{"ok": 1}')
     calls = []
 
     def create(**kw):
         calls.append(kw)
-        return SimpleNamespace(usage=usage, content=[block], stop_reason="tool_use")
+        return SimpleNamespace(usage=usage, content=[block], stop_reason="end_turn")
     return SimpleNamespace(messages=SimpleNamespace(create=create)), calls
 
 

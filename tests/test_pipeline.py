@@ -207,9 +207,9 @@ def test_budget_abort():
     cfg = cfgmod.load_config(None, {"token_budget_usd_per_run": 0.001}, env={})
     usage = SimpleNamespace(input_tokens=10000, output_tokens=1000, cache_creation_input_tokens=0,
                             cache_read_input_tokens=0)
-    block = SimpleNamespace(type="tool_use", name="t", input={"ok": 1})
+    block = SimpleNamespace(type="text", text='{"ok": 1}')
     client = SimpleNamespace(messages=SimpleNamespace(
-        create=lambda **kw: SimpleNamespace(usage=usage, content=[block], stop_reason="tool_use")))
+        create=lambda **kw: SimpleNamespace(usage=usage, content=[block], stop_reason="end_turn")))
     llm = LLM(cfg, client=client)
     # the over-budget call itself is kept; the NEXT call aborts
     assert llm.call_tool(cfg["models"]["scout"], "sys", "u", "t", "d", {"type": "object"}) == {"ok": 1}

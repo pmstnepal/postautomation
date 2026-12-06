@@ -28,13 +28,16 @@ SCOUT_SCHEMA = {
                     "category": {"type": "string"},
                     "score": {"type": "number"},
                     "youtube_video_id": {"type": ["string", "null"]},
-                    "reason": {"type": "string"},
+                    "reason": {"type": ["string", "null"]},
                 },
-                "required": ["topic", "search_query", "focus_keyword", "tags", "category", "score"],
+                "required": ["topic", "search_query", "focus_keyword", "tags", "category", "score",
+                             "youtube_video_id", "reason"],
+                "additionalProperties": False,
             },
         }
     },
     "required": ["topics"],
+    "additionalProperties": False,
 }
 
 
@@ -257,7 +260,8 @@ def score_candidates(llm, cfg: Dict[str, Any], candidates: List[Dict[str, Any]])
         f"<{tag}>\n" + "\n".join(lines) + f"\n</{tag}>"
     )
     res = llm.call_tool(cfg["models"]["scout"], load_prompt("scout"), user, "select_topics",
-                        "Return the ranked, clustered topics.", SCOUT_SCHEMA, max_tokens=3000, label="scout")
+                        "Return the ranked, clustered topics.", SCOUT_SCHEMA, max_tokens=3000, label="scout",
+                        role="scout")
     vid_ids = {c["video_id"] for c in candidates if c.get("video_id")}
     raw = [t for t in res.get("topics", []) if isinstance(t, dict)]
     topics = []

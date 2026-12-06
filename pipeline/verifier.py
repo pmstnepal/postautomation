@@ -21,20 +21,25 @@ VERIFY_SCHEMA = {
         "claims": {"type": "array",
                    "items": {"type": "object",
                              "properties": {"index": {"type": "integer"}, "supported": {"type": "boolean"},
-                                            "note": {"type": "string"}},
-                             "required": ["index", "supported"]}},
+                                            "note": {"type": ["string", "null"]}},
+                             "required": ["index", "supported", "note"],
+                             "additionalProperties": False}},
         "scores": {"type": "object",
                    "properties": {k: {"type": "number"} for k in LENSES},
-                   "required": list(LENSES)},
+                   "required": list(LENSES),
+                   "additionalProperties": False},
         "flags": {"type": "array", "items": {"type": "string"}},
+        # Follow-up mode fields: strict schemas need them present; empty list / null outside follow-up mode
+        # (null or missing still fails closed in check_follow_up).
+        "new_fact_checks": {"type": "array",
+                            "items": {"type": "object",
+                                      "properties": {"index": {"type": "integer"}, "supported": {"type": "boolean"}},
+                                      "required": ["index", "supported"], "additionalProperties": False}},
+        "repeated_fraction": {"type": ["number", "null"]},
     },
-    "required": ["claims", "scores", "flags"],
+    "required": ["claims", "scores", "flags", "new_fact_checks", "repeated_fraction"],
+    "additionalProperties": False,
 }
-# Follow-up mode adds two fields (required in the user prompt, fail-closed in code when absent).
-VERIFY_SCHEMA["properties"]["new_fact_checks"] = {
-    "type": "array", "items": {"type": "object", "properties": {"index": {"type": "integer"}, "supported": {"type": "boolean"}},
-                               "required": ["index", "supported"]}}
-VERIFY_SCHEMA["properties"]["repeated_fraction"] = {"type": "number"}
 REPEAT_REJECT = 0.5   # follow-up rejected when more than this share of the article repeats prior facts
 
 
@@ -118,7 +123,7 @@ def verify_article(llm, cfg: Dict[str, Any], topic: Dict[str, Any], draft: Dict[
                  + "\n".join(f"{i}. {escape_text(f)}" for i, f in enumerate(fu["new_facts"])) + f"\n</{tag}>")
     res = llm.call_tool(cfg["models"]["verifier"], load_prompt("verifier"), user, "verify_article",
                         "Verify each claim and score the article.", VERIFY_SCHEMA, max_tokens=2500,
-                        label=f"verifier:{topic['topic'][:30]}")
+                        label=f"verifier:{topic['topic'][:30]}", role="verifier")
     raw_claims = [c for c in res.get("claims", []) if isinstance(c, dict)]
     verdicts = {safe_int(c.get("index")): bool(c.get("supported")) for c in raw_claims}
     all_verified = bool(draft["claims"]) and all(verdicts.get(i, False) for i in range(len(draft["claims"])))
