@@ -56,6 +56,43 @@ def registrable_domain(url_or_host: str) -> str:
     return ".".join(labels[-2:]) if len(labels) >= 2 else host
 
 
+def host_of(url_or_host: str) -> str:
+    """Lower-cased hostname without a leading www. and without trailing dots."""
+    host = urlparse(url_or_host).hostname if "//" in url_or_host else (url_or_host or "").split("/")[0].split(":")[0]
+    host = (host or "").lower().strip(".")
+    return host[4:] if host.startswith("www.") else host
+
+
+def allow_key(entry: str) -> str:
+    """Normalise an allowlist entry. '*.gov.np' stays a suffix rule; a bare registrable domain stays as is;
+    an explicit subdomain entry ('english.onlinekhabar.com') is kept as that host (NOT collapsed)."""
+    e = (entry or "").strip().lower()
+    if e.startswith("*."):
+        return "*." + host_of(e[2:])
+    return host_of(e)
+
+
+def allow_lookup(url_or_host: str, allow: Dict[str, int]) -> Optional[Tuple[str, int]]:
+    """Most specific allowlist match for a URL/host -> (matched_key, tier), or None.
+    - 'example.com'      matches example.com and any subdomain of it (label boundary).
+    - 'a.example.com'    matches only a.example.com (and its subdomains), never example.com itself.
+    - '*.gov.np'         matches any host ending in '.gov.np' (label boundary; gov.np itself and evilgov.np do not).
+    A host can only match via exact/label-boundary suffix comparison on the parsed hostname."""
+    host = host_of(url_or_host)
+    if not host:
+        return None
+    best: Optional[Tuple[str, int]] = None
+    for key, tier in allow.items():
+        if key.startswith("*."):
+            suffix = key[2:]
+            ok = host.endswith("." + suffix) and len(host) > len(suffix) + 1
+        else:
+            ok = host == key or host.endswith("." + key)
+        if ok and (best is None or len(key) > len(best[0])):
+            best = (key, tier)
+    return best
+
+
 def is_google_news_host(url_or_host: str) -> bool:
     """Exact host match (not substring), so notnews.google.com.evil.example never qualifies."""
     host = urlparse(url_or_host).hostname if "//" in url_or_host else url_or_host

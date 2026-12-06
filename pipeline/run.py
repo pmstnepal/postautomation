@@ -1,10 +1,11 @@
 """CLI: python -m pipeline.run --profile X [--set k=v] [--stage N] [--run-id ID] [--dry-run] [--force]
 
-Exit codes: 0 ok, 1 usage/input error (e.g. a required earlier stage file is missing), 2 budget exceeded or
-outside the experiment window.
+Exit codes: 0 ok, 1 usage/input error (e.g. a required earlier stage file is missing or invalid), 2 budget exceeded
+or outside the experiment window.
 
-Stages: 1 scout, 2 gather, 3 write+verify, 4 media, 5 publish. Each stage writes runs/<run_id>/<name>.json and is
-skipped on re-run if its output exists (use --force or --stage N to redo it).
+The mandatory flow (pipeline/flow.py): 1 scout, 2 gather, 3 freshness, 4 write, 5 verify, 6 media, 7 publish. Every
+stage runs in order; --stage N resumes at N only if stages 1..N-1 left valid files. Each stage writes
+runs/<run_id>/<name>.json and is skipped on re-run if its output exists (use --force or --stage N to redo it).
 """
 import argparse
 import json
@@ -16,32 +17,17 @@ from pathlib import Path
 from typing import Optional
 
 from . import config as cfgmod
-from . import media, publisher, source_gatherer, trend_scout, verifier
+from . import flow
+from . import freshness, media, publisher, source_gatherer, trend_scout, verifier
 from .common import CredentialsError, RunContext, poster_credentials, youtube_key
 from .llm import BudgetExceeded, LLM
 
 log = logging.getLogger("pipeline")
 ROOT = Path(__file__).resolve().parent.parent
-STAGES = {1: "scout", 2: "gather", 3: "write", 4: "media", 5: "publish"}
-REQUIRES = {2: ["scout"], 3: ["gather"], 4: ["write"], 5: ["write", "media"]}
+STAGES = dict(enumerate(flow.STAGES, 1))   # {1: "scout", ... 7: "publish"}
 EXIT_OK, EXIT_INPUT, EXIT_BLOCKED = 0, 1, 2
-
-
-class StageInputError(RuntimeError):
-    pass
-
-
-def check_inputs(ctx, n: int) -> None:
-    """Friendly error when a stage's input file is missing or unreadable."""
-    for need in REQUIRES.get(n, []):
-        try:
-            ctx.read(need)
-        except FileNotFoundError:
-            raise StageInputError(f"stage {n} ({STAGES[n]}) needs {need}.json, which is missing in {ctx.run_dir}; "
-                                  f"run stage {n - 1} first (or omit --stage)")
-        except (json.JSONDecodeError, UnicodeDecodeError) as e:
-            raise StageInputError(f"{need}.json in {ctx.run_dir} is corrupt ({e}); re-run its stage with "
-                                  f"--stage {[k for k, v in STAGES.items() if v == need][0]} --force")
+StageInputError = flow.FlowError
+check_inputs = flow.check_inputs
 
 
 def backup_stage(ctx, name: str) -> None:
@@ -53,7 +39,7 @@ def backup_stage(ctx, name: str) -> None:
         log.info("moved %s to %s", p.name, bak.name)
 
 
-def write_summary(ctx, llm, exit_code: int, target: Optional[str] = None) -> None:
+def write_summary(ctx, llm, exit_code: int, target: Optional[str] = None, flow_rows=None) -> None:
     """runs/<id>/summary.json: target, spend, posted articles, image source per article, resolve stats, failures."""
     def load(name):
         try:
@@ -69,6 +55,14 @@ def write_summary(ctx, llm, exit_code: int, target: Optional[str] = None) -> Non
                       for r in publish.get("results", []) if r.get("result") == "posted"],
            "images": images, "image_pending": sum(1 for i in images if i["image_source"] == "image_pending"),
            "resolve_stats": gather.get("resolve_stats"),
+           "rejected_domains": gather.get("rejected_domains", {}),
+           "decoder": gather.get("decoder"),
+           "syndication": gather.get("syndication", {}),
+           "flow": flow_rows if flow_rows is not None else [],
+           "gate_refusals": publish.get("gate_refusals", []),
+           "write_refused": write.get("refused", []),
+           "freshness": ({k: v for k, v in load("freshness").items() if k != "decisions"} or None),
+           "candidate_counts": scout.get("candidate_counts", {}),
            "fetch_errors": (scout.get("fetch_errors") or []) + [e["error"] for e in gather.get("fetch_errors", [])],
            "topics_scouted": len(scout.get("topics", [])), "topics_gathered": len(gather.get("topics", [])),
            "articles_written": len(write.get("articles", [])), "write_failures": write.get("failures", [])}
@@ -108,7 +102,8 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="pipeline.run")
     ap.add_argument("--profile")
     ap.add_argument("--set", dest="sets", action="append", default=[], metavar="KEY=VALUE")
-    ap.add_argument("--stage", type=int, choices=sorted(STAGES), help="run only this stage (forced)")
+    ap.add_argument("--stage", type=int, choices=sorted(STAGES),
+                    help="run only this stage (forced); 1 scout 2 gather 3 freshness 4 write 5 verify 6 media 7 publish")
     ap.add_argument("--run-id")
     ap.add_argument("--dry-run", action="store_true", help="force dry_run=true")
     ap.add_argument("--force", action="store_true", help="re-run stages even if output exists")
@@ -153,35 +148,55 @@ def main(argv=None) -> int:
             api_cache.append(build_api(cfg, args.target))
         return api_cache[0]
 
-    todo = [args.stage] if args.stage else sorted(STAGES)
+    flog = flow.FlowLog()
+    start = args.stage or 1
     code = EXIT_OK
     try:
-        for n in todo:
+        flow.check_inputs(ctx, start)
+        for n in range(1, start):
+            flog.mark(STAGES[n], "reused")
+        for n in range(start, len(STAGES) + 1):
             name = STAGES[n]
-            check_inputs(ctx, n)
-            if ctx.has(name) and not args.force and not args.stage and n != 3:
+            redo = args.force or args.stage == n
+            if redo and name in ("freshness", "write", "verify"):
+                backup_stage(ctx, name)
+            if ctx.has(name) and not redo and name not in ("write", "verify"):
                 log.info("stage %d (%s) already done; skipping", n, name)
+                flog.mark(name, "reused")
                 continue
+            flow.check_inputs(ctx, n)
             log.info("stage %d: %s", n, name)
-            if n == 1:
+            flog.begin(name)
+            if name == "scout":
                 trend_scout.run(ctx, youtube_key() if cfg["youtube"]["enabled"] else None)
-            elif n == 2:
+            elif name == "gather":
                 source_gatherer.run(ctx)
-            elif n == 3:
-                if args.force or args.stage == 3:
-                    backup_stage(ctx, "write")
-                verifier.run(ctx)  # per-topic resumable
-            elif n == 4:
+            elif name == "freshness":
+                fapi = None
+                if not ctx.dry_run:  # dry runs: history + public search only (no login)
+                    try:
+                        fapi = get_api()
+                    except SystemExit as e:
+                        log.warning("freshness: no poster login, using public search only (%s)", e)
+                freshness.run(ctx, fapi, target_cfg["base_url"])
+            elif name == "write":
+                verifier.write_run(ctx)  # per-topic resumable
+            elif name == "verify":
+                verifier.verify_run(ctx)
+            elif name == "media":
                 media.run(ctx, None if ctx.dry_run else get_api(), target_cfg.get("media_cdn"))
-            elif n == 5:
+            elif name == "publish":
                 publisher.run(ctx, None if ctx.dry_run else get_api())
+            flog.end(name)
+            if args.stage:   # --stage N runs only that stage (its prerequisites were validated above)
+                break
     except BudgetExceeded as e:
         log.error("ABORT: %s", e)
         code = EXIT_BLOCKED
     except StageInputError as e:
         log.error("%s", e)
         code = EXIT_INPUT
-    write_summary(ctx, llm, code, args.target)
+    write_summary(ctx, llm, code, args.target, flog.rows)
     log.info("done; artifacts in %s (spent ~$%.4f)", run_dir, llm.spent)
     return code
 

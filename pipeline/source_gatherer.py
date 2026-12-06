@@ -5,6 +5,8 @@ import json
 import logging
 import re
 import socket
+import time
+from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import urljoin, urlparse
@@ -13,8 +15,10 @@ import feedparser
 import requests
 from bs4 import BeautifulSoup
 
-from .common import fetch_feed, is_google_news_host, redact_url, registrable_domain
-from .trend_scout import google_news_rss_url
+from .common import (allow_key, allow_lookup, fetch_feed, host_of, is_google_news_host, redact_url,
+                     registrable_domain)
+from . import syndication
+from .trend_scout import edition_params, google_news_rss_url, hl_for
 
 log = logging.getLogger(__name__)
 UA = "Mozilla/5.0 (compatible; PMSTNewsBot/1.0; +https://pmstusnepal.com)"
@@ -97,22 +101,20 @@ def fetch_bytes(url: str, max_bytes: int, timeout: int = 20, ua: str = UA) -> Tu
 
 # ---- allowlist ---------------------------------------------------------------
 
-def build_allowlist(cfg: Dict[str, Any], sources_json: Optional[Path] = None) -> Dict[str, int]:
+def build_allowlist(cfg: Dict[str, Any]) -> Dict[str, int]:
+    """Domain -> trust tier. SINGLE source of trust (owner decision 2026-12-06): campaign.yaml `source_allowlist`
+    plus profile overrides, already merged into cfg. config/sources.json is for the legacy scraper only."""
     allow: Dict[str, int] = {}
-    path = sources_json or Path(__file__).resolve().parent.parent / "config" / "sources.json"
-    if path.exists():
-        for s in json.loads(path.read_text(encoding="utf-8")).get("news_sources", []):
-            d = registrable_domain(s.get("base_url", ""))
-            if d:
-                allow[d] = int(s.get("trust_tier", 3))
     for d, tier in (cfg.get("source_allowlist") or {}).items():
-        allow[registrable_domain(d)] = int(tier)
+        k = allow_key(d)
+        if k:
+            allow[k] = int(tier)
     return allow
 
 
 def tier_for(url: str, allow: Dict[str, int], max_tier: int) -> Optional[int]:
-    tier = allow.get(registrable_domain(url))
-    return tier if tier is not None and tier <= max_tier else None
+    m = allow_lookup(url, allow)
+    return m[1] if m is not None and m[1] <= max_tier else None
 
 
 # ---- extraction ----------------------------------------------------------------
@@ -142,17 +144,74 @@ def _decode_legacy(link: str) -> Optional[str]:
         return None
 
 
+class DecoderState:
+    """Per-run rate limiting + failure bookkeeping for the Google News decoder (reasons only, never bodies)."""
+    MIN_INTERVAL_S = 1.0
+    MAX_CALLS = 40
+
+    def __init__(self, max_calls: Optional[int] = None, min_interval: Optional[float] = None):
+        self.max_calls = self.MAX_CALLS if max_calls is None else max_calls
+        self.min_interval = self.MIN_INTERVAL_S if min_interval is None else min_interval
+        self.calls = 0
+        self.last = 0.0
+        self.failures: Counter = Counter()
+
+    def report(self) -> Dict[str, Any]:
+        return {"calls": self.calls, "max_calls": self.max_calls, "failures": dict(self.failures)}
+
+
+DECODER = DecoderState()
+
+
+def reset_decoder(max_calls: Optional[int] = None, min_interval: Optional[float] = None) -> DecoderState:
+    global DECODER
+    DECODER = DecoderState(max_calls, min_interval)
+    return DECODER
+
+
+def _failure_reason(res: Any) -> str:
+    """Short category for a decoder result/exception. Never includes response text."""
+    if isinstance(res, BaseException):
+        code = getattr(getattr(res, "response", None), "status_code", None)
+        return f"http_{code}" if code else type(res).__name__
+    if not isinstance(res, dict):
+        return "unexpected_response_type"
+    if res.get("success") or res.get("status"):
+        return "no_url_in_response"
+    m = re.search(r"\b([1-5]\d\d)\b", str(res.get("message", "")))
+    return f"http_{m.group(1)}" if m else "decoder_reported_failure"
+
+
 def _gnews_decode(link: str) -> Optional[str]:
     """The ONE place that calls the third-party decoder (googlenewsdecoder, pinned). It only talks to Google;
-    the publisher URL it returns is still fetched through the SSRF-guarded fetch_html."""
+    the publisher URL it returns is still fetched through the SSRF-guarded fetch_html.
+    googlenewsdecoder 0.2.x returns {"success": bool, "decoded_url"|"message"} (0.1.x used "status")."""
+    st = DECODER
+    if st.calls >= st.max_calls:
+        st.failures["call_budget_exhausted"] += 1
+        return None
     try:
         from googlenewsdecoder import gnewsdecoder
-        res = gnewsdecoder(link, interval=1, timeout=10)
     except Exception as e:
-        log.debug("googlenewsdecoder failed for %s: %s", redact_url(link), e)
+        st.failures[_failure_reason(e)] += 1
         return None
-    if isinstance(res, dict) and res.get("status") and res.get("decoded_url"):
-        return str(res["decoded_url"])
+    reason = "unknown"
+    for attempt in range(2):  # retry once
+        wait = st.min_interval - (time.monotonic() - st.last)
+        if st.last and wait > 0:
+            time.sleep(wait)
+        st.calls += 1
+        st.last = time.monotonic()
+        try:
+            res = gnewsdecoder(link, interval=1, timeout=10)
+        except Exception as e:
+            reason = _failure_reason(e)
+            log.debug("googlenewsdecoder failed for %s: %s", redact_url(link), reason)
+            continue
+        if isinstance(res, dict) and (res.get("success") or res.get("status")) and res.get("decoded_url"):
+            return str(res["decoded_url"])
+        reason = _failure_reason(res)
+    st.failures[reason] += 1
     return None
 
 
@@ -188,12 +247,13 @@ def domain_from_source(source: Any, allow: Dict[str, int]) -> Tuple[Optional[str
         return None, False
     href, title = source.get("href") or source.get("url") or "", source.get("title") or ""
     if href:
-        d = registrable_domain(href)
-        return (d if d in allow else None), True
+        return (host_of(href) if allow_lookup(href, allow) else None), True
     if title:
         t = norm_title(title)
         for d in allow:
-            label = norm_title(d.split(".")[0])
+            if d.startswith("*."):
+                continue
+            label = norm_title(registrable_domain(d).split(".")[0])
             if label and len(label) >= 4 and (label in t or (len(t) >= 4 and t in label)):
                 return d, True
         return None, True
@@ -256,8 +316,17 @@ def new_resolve_stats() -> Dict[str, int]:
             "resolved_publisher_feed": 0, "resolve_failed": 0}
 
 
+def source_domain_label(source: Any) -> str:
+    """Domain of an RSS <source> (href first, else its title) for reporting only."""
+    if not source or not hasattr(source, "get"):
+        return "(no source info)"
+    href = source.get("href") or source.get("url") or ""
+    return registrable_domain(href) if href else (source.get("title") or "(no source info)")
+
+
 def resolve_entry(entry: Dict[str, Any], allow: Dict[str, int], max_tier: int, stats: Dict[str, int],
-                  publisher_index: Optional[PublisherIndex] = None, decode=None
+                  publisher_index: Optional[PublisherIndex] = None, decode=None,
+                  rejected: Optional[Counter] = None, seen: Optional[list] = None
                   ) -> Optional[Tuple[int, str, Optional[str]]]:
     """RSS entry -> (tier, real_url, publisher_name) or None. Cheap allowlist reject BEFORE any network call."""
     stats["considered"] += 1
@@ -266,8 +335,18 @@ def resolve_entry(entry: Dict[str, Any], allow: Dict[str, int], max_tier: int, s
     src = entry.get("source") or {}
     src_title = src.get("title") if hasattr(src, "get") else None
     dom, had_info = domain_from_source(src, allow)
-    if had_info and (dom is None or allow.get(dom, 99) > max_tier):
+    label = source_domain_label(src)
+
+    def note(result: str, tier: Any = None) -> None:
+        if seen is not None:
+            seen.append({"domain": label, "title": (entry.get("title") or "")[:120],
+                         "tier": tier if tier is not None else "not_allowlisted", "result": result})
+
+    if had_info and (dom is None or tier_for(dom, allow, max_tier) is None):
         stats["rejected_not_allowlisted"] += 1
+        if rejected is not None:
+            rejected[label] += 1
+        note("rejected_not_allowlisted")
         return None
     real = decode(link)
     kind = "resolved_decoder" if is_google_news_host(link) else "resolved_direct"
@@ -277,12 +356,17 @@ def resolve_entry(entry: Dict[str, Any], allow: Dict[str, int], max_tier: int, s
     if not real:
         stats["resolve_failed"] += 1
         log.info("could not resolve %s", redact_url(link))
+        note("resolve_failed", (allow_lookup(dom, allow) or (None, None))[1] if dom else None)
         return None
     tier = tier_for(real, allow, max_tier)
     if tier is None:
         stats["rejected_not_allowlisted"] += 1
+        if rejected is not None:
+            rejected[registrable_domain(real)] += 1
+        note("rejected_not_allowlisted")
         return None
     stats[kind] += 1
+    note(kind, tier)
     return tier, real, src_title
 
 
@@ -301,6 +385,7 @@ def extract_source(url: str, html: str, token_cap: int) -> Optional[Dict[str, An
         "title": (meta.title if meta and meta.title else (soup.title.string.strip() if soup.title and soup.title.string else "")),
         "publisher": (meta.sitename if meta and meta.sitename else None),
         "date": (meta.date if meta and meta.date else None),
+        "author": (meta.author if meta and getattr(meta, "author", None) else None),
         "image": image,
         "text": cap_text(text, token_cap),
     }
@@ -308,19 +393,24 @@ def extract_source(url: str, html: str, token_cap: int) -> Optional[Dict[str, An
 
 def gather_topic(topic: Dict[str, Any], cfg: Dict[str, Any], allow: Dict[str, int],
                  fetch=fetch_html, news_search=None, stats: Optional[Dict[str, int]] = None,
-                 publisher_index: Optional[PublisherIndex] = None, decode=None) -> Optional[Dict[str, Any]]:
+                 publisher_index: Optional[PublisherIndex] = None, decode=None,
+                 rejected: Optional[Counter] = None, seen: Optional[list] = None) -> Optional[Dict[str, Any]]:
     """Return topic with `sources` (>= min_sources independent domains) or None."""
-    news_search = news_search or (lambda q, h: fetch_feed(google_news_rss_url(q, h)).entries)
+    editions = list(cfg.get("google_news_editions") or ["US:en"])
+    if news_search is None:
+        news_search = lambda q, h: search_editions(q, h, editions)  # noqa: E731
     stats = stats if stats is not None else new_resolve_stats()
     entries = news_search(topic["search_query"], int(cfg["recency_hours"]))
     cands = []
-    for e in entries[:25]:
-        r = resolve_entry(e, allow, int(cfg["max_trust_tier"]), stats, publisher_index, decode)
+    for e in entries:
+        r = resolve_entry(e, allow, int(cfg["max_trust_tier"]), stats, publisher_index, decode, rejected, seen)
         if r:
             cands.append(r)
     cands.sort(key=lambda c: c[0])
 
-    sources, domains = [], set()
+    max_groups = int(cfg["max_sources_per_topic"])
+    max_fetch = max_groups * 3   # wire copies are fetched too, so allow a few extra fetches
+    fetched, domains, groups = [], set(), []
     for tier, url, pub in cands:
         dom = registrable_domain(url)
         if dom in domains:
@@ -337,13 +427,48 @@ def gather_topic(topic: Dict[str, Any], cfg: Dict[str, Any], allow: Dict[str, in
             continue
         s["tier"] = tier
         s["publisher"] = s.get("publisher") or pub or dom
-        sources.append(s)
+        fetched.append(s)
         domains.add(dom)
-        if len(sources) >= int(cfg["max_sources_per_topic"]):
+        groups = syndication.group_sources(fetched)
+        if len(groups) >= max_groups or len(fetched) >= max_fetch:
             break
-    if len(domains) < int(cfg["min_sources"]):
+    # independence = distinct syndication groups AND distinct registrable domains
+    sources, kept_domains = [], set()
+    for g in groups:
+        k = dict(g["kept"])
+        if k["domain"] in kept_domains:
+            continue
+        kept_domains.add(k["domain"])
+        if g["wire"] and k["domain"] not in syndication.WIRE_DOMAINS.values() and len(g["members"]) > 1:
+            k["via"] = g["wire"]
+        sources.append(k)
+    sources = sources[:max_groups]
+    if len(sources) < int(cfg["min_sources"]):
         return None
-    return dict(topic, sources=sources)
+    return dict(topic, sources=sources, syndication_groups=syndication.describe(groups),
+                independent_groups=len(sources), fetched_sources=len(fetched))
+
+
+def search_editions(query: str, hours: int, editions: list) -> list:
+    """Google News RSS entries for every configured edition ('US:en', 'NP:en'), merged and de-duplicated by
+    link (per-edition cap 25). One edition failing does not lose the others unless all fail."""
+    out, seen_links, last_err = [], set(), None
+    for ed in editions:
+        gl, lang = edition_params(ed)
+        try:
+            entries = fetch_feed(google_news_rss_url(query, hours, hl_for(gl, lang), gl, f"{gl}:{lang}")).entries
+        except Exception as e:
+            last_err = e
+            log.warning("news search edition %s failed: %s", ed, redact_url(str(e)))
+            continue
+        for e in entries[:25]:
+            key = e.get("link") or e.get("title")
+            if key not in seen_links:
+                seen_links.add(key)
+                out.append(e)
+    if not out and last_err is not None:
+        raise last_err
+    return out
 
 
 def run(ctx) -> Dict[str, Any]:
@@ -352,9 +477,14 @@ def run(ctx) -> Dict[str, Any]:
     kept, dropped = [], []
     stats, pindex = new_resolve_stats(), PublisherIndex()
     errors = []
+    rejected: Counter = Counter()
+    candidate_sources: Dict[str, list] = {}
+    reset_decoder()
     for t in ctx.read("scout")["topics"]:
+        seen: list = []
+        candidate_sources[t.get("topic", "")] = seen
         try:
-            g = gather_topic(t, cfg, allow, stats=stats, publisher_index=pindex)
+            g = gather_topic(t, cfg, allow, stats=stats, publisher_index=pindex, rejected=rejected, seen=seen)
         except Exception as e:  # e.g. Google News RSS unreachable: record and move on
             msg = f"{type(e).__name__}: {redact_url(str(e))}"
             log.warning("gather failed for %r: %s", t.get("topic"), msg)
@@ -365,6 +495,13 @@ def run(ctx) -> Dict[str, Any]:
         if len(kept) >= int(cfg["max_articles_per_run"]):
             break
     log.info("link resolution: %s", stats)
-    out = {"topics": kept, "dropped": dropped, "resolve_stats": stats, "fetch_errors": errors}
+    out = {"topics": kept, "dropped": dropped, "resolve_stats": stats, "fetch_errors": errors,
+           "rejected_domains": dict(rejected.most_common(30)),
+           "candidate_sources": candidate_sources, "decoder": DECODER.report(),
+           "syndication_groups": {t["topic"]: t.get("syndication_groups", []) for t in kept},
+           "syndication": {"topics": len(kept),
+                           "groups_with_copies": sum(len(t.get("syndication_groups", [])) for t in kept),
+                           "copies_collapsed": sum(len(g["members"]) - 1 for t in kept
+                                                   for g in t.get("syndication_groups", []))}}
     ctx.write("gather", out)
     return out

@@ -211,6 +211,7 @@ def test_poster_sends_pending_even_in_auto_mode(tmp_path, caplog):
                      "seo": {"title": "t", "description": "d", "focus_keyword": "k"}},
            "verification": {"quality_score": 99, "claims_verified": True, "flags": []}}
     ctx.write("write", {"articles": [art]})
+    ctx.write("freshness", {"decisions": {"T": {"verdict": "NEW"}}})
     ctx.write("media", {"items": []})
     with caplog.at_level("WARNING"):
         out = publisher.publish_all(ctx, None, env={})
@@ -302,6 +303,7 @@ def test_stage3_records_failure_and_continues(tmp_path):
     ctx = RunContext("s3", c, tmp_path, llm=FakeLLM(fail_first=True))
     second = dict(GATHER_TOPIC, topic="T2")
     ctx.write("gather", {"topics": [dict(GATHER_TOPIC), second]})
+    ctx.write("freshness", {"decisions": {t: {"verdict": "NEW"} for t in ("T", "T2")}})
     out = verifier.run(ctx)
     assert [a["topic"]["topic"] for a in out["articles"]] == ["T2"]
     assert out["failures"][0]["topic"] == "T" and "no tool_use" in out["failures"][0]["error"]
@@ -315,12 +317,14 @@ def test_stage3_records_failure_and_continues(tmp_path):
 def test_stage3_malformed_output_does_not_abort(tmp_path):
     ctx = RunContext("s3b", cfg(), tmp_path, llm=FakeLLM(fail_first=True, exc=KeyError("scores")))
     ctx.write("gather", {"topics": [dict(GATHER_TOPIC), dict(GATHER_TOPIC, topic="T2")]})
+    ctx.write("freshness", {"decisions": {t: {"verdict": "NEW"} for t in ("T", "T2")}})
     assert len(verifier.run(ctx)["articles"]) == 1
 
 
 def test_stage3_budget_exceeded_still_propagates(tmp_path):
     ctx = RunContext("s3c", cfg(), tmp_path, llm=FakeLLM(fail_first=True, exc=BudgetExceeded("over")))
     ctx.write("gather", {"topics": [dict(GATHER_TOPIC)]})
+    ctx.write("freshness", {"decisions": {t: {"verdict": "NEW"} for t in ("T", "T2")}})
     with pytest.raises(BudgetExceeded):
         verifier.run(ctx)
 
@@ -365,7 +369,7 @@ def test_candidates_capped_interleaved_and_filtered(monkeypatch):
             youtube={"enabled": True, "max_searches": 0, "max_results": 5})
     monkeypatch.setattr(trend_scout, "google_trends_rss", lambda geo: (
         [{"source": "trends", "text": f"Nepal trend {i}"} for i in range(10)] + [{"source": "trends", "text": "Kardashian"}]))
-    monkeypatch.setattr(trend_scout, "google_news_rss", lambda q, h: [{"source": "news", "text": f"news {i}"} for i in range(10)])
+    monkeypatch.setattr(trend_scout, "google_news_rss", lambda q, h, *a: [{"source": "news", "text": f"news {i}"} for i in range(10)])
     monkeypatch.setattr(trend_scout, "youtube_most_popular", lambda k, r, n: (
         [{"videoId": f"v{i}", "title": f"Nepal video {i}", "description": ""} for i in range(10)]
         + [{"videoId": "bad", "title": "Cat video", "description": ""}]))
@@ -380,7 +384,7 @@ def test_candidates_capped_interleaved_and_filtered(monkeypatch):
 def test_fetch_failures_surface_and_keys_redacted(monkeypatch):
     c = cfg(include_keywords=["Nepal"], regions=["US"], youtube={"enabled": True, "max_searches": 0, "max_results": 5})
     monkeypatch.setattr(trend_scout, "google_trends_rss", lambda g: (_ for _ in ()).throw(RuntimeError("timeout")))
-    monkeypatch.setattr(trend_scout, "google_news_rss", lambda q, h: [])
+    monkeypatch.setattr(trend_scout, "google_news_rss", lambda q, h, *a: [])
 
     def yt(*a, **k):
         raise RuntimeError("403 for url: https://www.googleapis.com/youtube/v3/videos?part=x&key=SUPERSECRET")
@@ -492,6 +496,7 @@ def test_refresh_uses_sub_not_email():
 
 def test_backup_and_friendly_missing_or_corrupt_inputs(tmp_path):
     ctx = RunContext("r", cfg(), tmp_path)
+    ctx.write("scout", {"topics": []})
     with pytest.raises(runmod.StageInputError, match="gather.json, which is missing"):
         runmod.check_inputs(ctx, 3)
     ctx.stage_path("gather").write_text("{not json", encoding="utf-8")
@@ -510,3 +515,105 @@ def test_summary_written(tmp_path):
     runmod.write_summary(ctx, SimpleNamespace(spent=0.5), 0)
     doc = json.loads((ctx.run_dir / "summary.json").read_text())
     assert doc["resolve_stats"] == {"considered": 2} and doc["spent_usd"] == 0.5
+
+
+# ---- observability + decoder (offline) -----------------------------------------------
+
+def test_gnews_decode_accepts_success_key_and_retries_once(monkeypatch):
+    import googlenewsdecoder
+    sg.reset_decoder(max_calls=10, min_interval=0)
+    monkeypatch.setattr(googlenewsdecoder, "gnewsdecoder",
+                        lambda *a, **k: {"success": True, "decoded_url": "https://reuters.com/z"})
+    assert sg._gnews_decode("https://news.google.com/rss/articles/x") == "https://reuters.com/z"
+    seq = iter([RuntimeError("boom"), {"success": True, "decoded_url": "https://reuters.com/y"}])
+
+    def flaky(*a, **k):
+        v = next(seq)
+        if isinstance(v, Exception):
+            raise v
+        return v
+    monkeypatch.setattr(googlenewsdecoder, "gnewsdecoder", flaky)
+    assert sg._gnews_decode("https://news.google.com/rss/articles/x") == "https://reuters.com/y"
+
+
+def test_gnews_decode_failure_reasons_and_call_budget(monkeypatch):
+    import googlenewsdecoder
+    st = sg.reset_decoder(max_calls=3, min_interval=0)
+    monkeypatch.setattr(googlenewsdecoder, "gnewsdecoder",
+                        lambda *a, **k: {"success": False, "message": "Error while decoding: 429 <html>secret body"})
+    assert sg._gnews_decode("https://news.google.com/rss/articles/x") is None
+    assert st.failures == {"http_429": 1} and st.calls == 2
+    monkeypatch.setattr(googlenewsdecoder, "gnewsdecoder", lambda *a, **k: {"success": True})
+    assert sg._gnews_decode("https://news.google.com/rss/articles/x") is None
+    assert st.failures["no_url_in_response"] == 1 and st.calls == 4
+    assert sg._gnews_decode("https://news.google.com/rss/articles/x") is None
+    assert st.failures["call_budget_exhausted"] == 1
+    assert "html" not in str(st.report())
+
+
+def test_gnews_decode_rate_limits(monkeypatch):
+    import googlenewsdecoder
+    sg.reset_decoder(max_calls=5, min_interval=0.2)
+    sleeps = []
+    monkeypatch.setattr(sg.time, "sleep", lambda s: sleeps.append(s))
+    monkeypatch.setattr(googlenewsdecoder, "gnewsdecoder",
+                        lambda *a, **k: {"success": True, "decoded_url": "https://reuters.com/z"})
+    sg._gnews_decode("https://news.google.com/rss/articles/a")
+    sg._gnews_decode("https://news.google.com/rss/articles/b")
+    assert len(sleeps) == 1 and 0 < sleeps[0] <= 0.2
+
+
+def test_resolve_entry_records_rejected_and_seen():
+    from collections import Counter
+    stats, rej, seen = sg.new_resolve_stats(), Counter(), []
+    e = {"link": "https://news.google.com/rss/articles/x", "title": "Hi - Robinhood",
+         "source": {"href": "https://robinhood.com", "title": "Robinhood"}}
+    assert sg.resolve_entry(e, ALLOW, 2, stats, decode=lambda l: None, rejected=rej, seen=seen) is None
+    assert rej == {"robinhood.com": 1}
+    assert seen == [{"domain": "robinhood.com", "title": "Hi - Robinhood", "tier": "not_allowlisted",
+                     "result": "rejected_not_allowlisted"}]
+
+
+def test_gather_run_writes_rejected_domains_and_decoder(tmp_path, monkeypatch):
+    from collections import Counter
+    c = cfg(min_sources=1)
+    ctx = RunContext("g2", c, tmp_path)
+    ctx.write("scout", {"topics": [{"topic": "T", "search_query": "q"}]})
+    monkeypatch.setattr(sg, "build_allowlist", lambda c_: ALLOW)
+
+    def gt(topic, cfg_, allow, stats=None, publisher_index=None, rejected=None, seen=None, **k):
+        rejected["a.com"] += 2
+        seen.append({"domain": "a.com", "title": "t", "tier": "not_allowlisted", "result": "rejected_not_allowlisted"})
+        return None
+    monkeypatch.setattr(sg, "gather_topic", gt)
+    out = sg.run(ctx)
+    assert out["rejected_domains"] == {"a.com": 2}
+    assert out["candidate_sources"]["T"][0]["domain"] == "a.com"
+    assert "failures" in out["decoder"]
+    runmod_summary = ctx.read("gather")
+    assert runmod_summary["rejected_domains"]["a.com"] == 2
+
+
+def test_collect_candidates_counts_and_summary(tmp_path, monkeypatch):
+    from pipeline import trend_scout as ts
+    c = cfgmod.load_config("test", env={})
+    c["youtube"] = dict(c.get("youtube", {}), enabled=False)
+    monkeypatch.setattr(ts, "google_trends_rss", lambda geo: [
+        {"source": "t", "text": "Nepal flood", "traffic": "", "url": ""},
+        {"source": "t", "text": "random", "traffic": "", "url": ""}])
+    monkeypatch.setattr(ts, "google_news_rss", lambda kw, h, *a: [{"source": "n", "text": f"{kw} item", "url": ""}])
+    counts = {}
+    out = ts.collect_candidates(c, None, [], counts)
+    geo = c["regions"][0]
+    assert counts[f"trends_{geo}"] == {"fetched": 2, "after_include_filter": 1}
+    assert counts["youtube"] == {"skipped": "disabled"} and counts["merged"]["final"] == len(out)
+
+    class L:
+        spent = 0.0
+    ctx = RunContext("s", c, tmp_path)
+    ctx.write("scout", {"topics": [], "candidate_counts": counts})
+    ctx.write("gather", {"topics": [], "rejected_domains": {"x.com": 3}, "decoder": {"calls": 1}})
+    runmod.write_summary(ctx, L(), 0)
+    s = json.loads((ctx.run_dir / "summary.json").read_text(encoding="utf-8"))
+    assert s["rejected_domains"] == {"x.com": 3} and s["decoder"] == {"calls": 1}
+    assert s["candidate_counts"]["merged"]["final"] == len(out)

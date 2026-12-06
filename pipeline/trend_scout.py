@@ -1,5 +1,6 @@
 """Stage 1: collect trend candidates (Google Trends RSS, Google News RSS, YouTube) then ONE Haiku scoring call."""
 import logging
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote_plus
@@ -53,8 +54,22 @@ def google_news_rss_url(query: str, hours: int, lang: str = "en-US", gl: str = "
     return f"https://news.google.com/rss/search?q={q}&hl={lang}&gl={gl}&ceid={ceid}"
 
 
-def google_news_rss(query: str, hours: int) -> List[Dict[str, Any]]:
-    feed = fetch_feed(google_news_rss_url(query, hours))
+def edition_params(edition: str) -> tuple:
+    """'NP:en' -> ('NP', 'en'). Raises ValueError on a malformed edition."""
+    m = re.fullmatch(r"([A-Za-z]{2}):([A-Za-z]{2})", str(edition).strip())
+    if not m:
+        raise ValueError(f"bad google_news_editions entry {edition!r} (want 'US:en')")
+    return m.group(1).upper(), m.group(2).lower()
+
+
+def hl_for(gl: str, lang: str) -> str:
+    """Verified 2026-12-06: US -> hl=en-US; Nepal edition works as hl=en&gl=NP&ceid=NP:en."""
+    return f"{lang}-US" if gl == "US" else lang
+
+
+def google_news_rss(query: str, hours: int, edition: str = "US:en") -> List[Dict[str, Any]]:
+    gl, lang = edition_params(edition)
+    feed = fetch_feed(google_news_rss_url(query, hours, hl_for(gl, lang), gl, f"{gl}:{lang}"))
     return [{"source": "google_news", "text": e.get("title", ""), "url": e.get("link", ""),
              "published": e.get("published", "")} for e in feed.entries[:10]]
 
@@ -149,8 +164,10 @@ def interleave(groups: List[List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
 
 
 def collect_candidates(cfg: Dict[str, Any], youtube_api_key: Optional[str] = None,
-                       errors: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+                       errors: Optional[List[str]] = None,
+                       counts: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
     errors = errors if errors is not None else []
+    counts = counts if counts is not None else {}
     include = [k for k in cfg["include_keywords"] if k]
     excl = [k.lower() for k in cfg["exclude_keywords"]]
 
@@ -165,15 +182,24 @@ def collect_candidates(cfg: Dict[str, Any], youtube_api_key: Optional[str] = Non
     trends: List[Dict[str, Any]] = []
     for geo in cfg["regions"]:
         try:
-            trends += [c for c in google_trends_rss(geo) if relevant(c)]
+            raw = google_trends_rss(geo)
+            keep = [c for c in raw if relevant(c)]
+            counts[f"trends_{geo}"] = {"fetched": len(raw), "after_include_filter": len(keep)}
+            trends += keep
         except Exception as e:
             fail(f"Trends RSS {geo}", e)
     news: List[Dict[str, Any]] = []
+    seen_news: set = set()
     for kw in include[:6]:
-        try:
-            news += google_news_rss(kw, int(cfg["recency_hours"]))
-        except Exception as e:
-            fail(f"News RSS {kw!r}", e)
+        for ed in (cfg.get("google_news_editions") or ["US:en"]):
+            try:
+                got = google_news_rss(kw, int(cfg["recency_hours"]), ed)
+                fresh = [g for g in got if g["text"].strip().lower() not in seen_news]
+                seen_news.update(g["text"].strip().lower() for g in fresh)
+                counts[f"google_news:{kw}:{ed}"] = {"fetched": len(got), "new_after_edition_dedupe": len(fresh)}
+                news += fresh
+            except Exception as e:
+                fail(f"News RSS {kw!r} {ed}", e)
 
     yt_cands: List[Dict[str, Any]] = []
     yt = cfg.get("youtube", {})
@@ -192,10 +218,13 @@ def collect_candidates(cfg: Dict[str, Any], youtube_api_key: Optional[str] = Non
                 vids = filter_nepali(vids, youtube_video_details(youtube_api_key, [v["videoId"] for v in vids]))
         except Exception as e:
             fail("YouTube collection", e)
+        counts["youtube"] = {"used": len(vids)}
         for v in vids:
             yt_cands.append({"source": "youtube", "text": v["title"], "video_id": v["videoId"],
                              "url": f"https://www.youtube.com/watch?v={v['videoId']}"})
 
+    if not (yt.get("enabled") and youtube_api_key):
+        counts["youtube"] = {"skipped": "disabled" if not yt.get("enabled") else "no_api_key"}
     cap = max(1, int(cfg["max_candidates"]) // 3)
     merged = interleave([trends[:cap], news[:cap], yt_cands[:cap]])
     seen, out = set(), []
@@ -205,6 +234,9 @@ def collect_candidates(cfg: Dict[str, Any], youtube_api_key: Optional[str] = Non
             continue
         seen.add(t.lower())
         out.append(c)
+    counts["merged"] = {"trends": len(trends), "news": len(news), "youtube": len(yt_cands),
+                        "per_source_cap": cap, "after_dedupe_and_exclude": len(out),
+                        "final": min(len(out), int(cfg["max_candidates"]))}
     return out[: int(cfg["max_candidates"])]
 
 
@@ -245,11 +277,13 @@ def score_candidates(llm, cfg: Dict[str, Any], candidates: List[Dict[str, Any]])
 
 def run(ctx, youtube_api_key: Optional[str] = None) -> Dict[str, Any]:
     errors: List[str] = []
-    cands = collect_candidates(ctx.cfg, youtube_api_key, errors)
+    counts: Dict[str, Any] = {}
+    cands = collect_candidates(ctx.cfg, youtube_api_key, errors, counts)
     if not cands:
         out = {"candidates": [], "topics": []}
     else:
         out = {"candidates": cands, "topics": score_candidates(ctx.llm, ctx.cfg, cands)}
     out["fetch_errors"] = errors
+    out["candidate_counts"] = counts
     ctx.write("scout", out)
     return out

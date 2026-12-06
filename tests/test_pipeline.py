@@ -160,6 +160,7 @@ def test_publish_all_409_records_state_and_does_not_fail(tmp_path):
                          "seo": {"title": "t", "description": "d", "focus_keyword": "k"}},
                "verification": {"quality_score": 99, "claims_verified": True, "flags": []}}
     ctx.write("write", {"articles": [article]})
+    ctx.write("freshness", {"decisions": {"T": {"verdict": "NEW"}}})
     ctx.write("media", {"items": []})
 
     class Api:
@@ -188,6 +189,7 @@ def test_manual_mode_sends_pending_and_dry_run_never_posts(tmp_path):
                          "seo": {"title": "t", "description": "d", "focus_keyword": "k"}},
                "verification": {"quality_score": 99, "claims_verified": True, "flags": []}}
     ctx.write("write", {"articles": [article]})
+    ctx.write("freshness", {"decisions": {"T": {"verdict": "NEW"}}})
     ctx.write("media", {"items": []})
     out = publisher.publish_all(ctx, api=None, env={})
     assert out["results"][0]["result"] == "dry_run" and out["results"][0]["status"] == "pending"

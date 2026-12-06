@@ -12,12 +12,13 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
+from . import freshness
 import bleach
 import requests
 from bs4 import BeautifulSoup
 from slugify import slugify
 
-from .common import external_id, registrable_domain
+from .common import canonical_url, external_id, registrable_domain, sha256_hex
 
 log = logging.getLogger(__name__)
 
@@ -79,6 +80,8 @@ def sources_footer(sources: List[Dict[str, Any]], image_credit: Optional[str] = 
     for s in sources:
         label = htmllib.escape(f"{s.get('publisher') or s['domain']} – {s.get('title') or s['url']}")
         date = f" ({htmllib.escape(str(s['date'])[:10])})" if s.get("date") else ""
+        if s.get("via"):  # syndicated wire copy: cite the kept member only, credit the wire
+            date += f" (via {htmllib.escape(str(s['via']))})"
         items.append(f'<li><a href="{htmllib.escape(s["url"], quote=True)}" rel="nofollow noopener">{label}</a>{date}</li>')
     img = ""
     if image_credit:  # the single place image attribution is rendered (og / Commons; cards carry none)
@@ -156,15 +159,27 @@ def post_article(api, payload: Dict[str, Any]) -> Dict[str, Any]:
     return r.json()
 
 
+def article_ext_id(topic: Dict[str, Any]) -> str:
+    """Dedupe key. A follow-up gets its own key (so it is not blocked by the earlier article's URL)."""
+    fu = topic.get("follow_up")
+    url = topic["sources"][0]["url"]
+    return sha256_hex(f"{canonical_url(url)}|update|{fu['prior_slug']}") if fu else external_id(url)
+
+
+def follow_up_slug(title: str, ext: str, fu: Dict[str, Any]) -> str:
+    slug = f"{make_slug(title, ext)}-update-{datetime.now(timezone.utc).strftime('%Y%m%d')}"[:600]
+    return slug if slug != fu["prior_slug"] else slug + "-2"
+
+
 def build_payload(cfg, article, media, status) -> Dict[str, Any]:
     topic, draft = article["topic"], article["draft"]
     sources = topic["sources"]
-    ext = external_id(sources[0]["url"])
+    ext = article_ext_id(topic)
     content = build_content(draft["html"], sources, media.get("image_credit"), media.get("image_source_url"))
     seo = draft["seo"]
     payload = {
         "title": draft["title"][:500],
-        "slug": make_slug(draft["title"], ext)[:600],
+        "slug": make_slug(draft["title"], ext)[:600] if not topic.get("follow_up") else follow_up_slug(draft["title"], ext, topic["follow_up"]),
         "excerpt": draft["excerpt"][:300],
         "content": content,
         "category": topic["category"],
@@ -187,9 +202,38 @@ def preview_html(payload: Dict[str, Any], meta: Dict[str, Any]) -> str:
             f"{payload['content']}")
 
 
+def gate_check(cfg: Dict[str, Any], article: Dict[str, Any], decisions: Dict[str, Any], payload: Dict[str, Any],
+               allow: Dict[str, int]) -> Optional[str]:
+    """Mandatory publish gates. Returns the refusal reason, or None when every gate passes."""
+    topic = article["topic"]
+    d = decisions.get(topic["topic"])
+    if not isinstance(d, dict) or d.get("verdict") not in ("NEW", "FOLLOW_UP"):
+        return "no freshness verdict (NEW/FOLLOW_UP)"
+    from .common import allow_lookup
+    max_tier = int(cfg["max_trust_tier"])
+    sources = topic.get("sources") or []
+    bad = [s.get("domain") for s in sources
+           if (m := allow_lookup(s.get("url") or s.get("domain") or "", allow)) is None or m[1] > max_tier]
+    if bad:
+        return f"sources not on the allowlist: {sorted(set(map(str, bad)))}"
+    groups = min(len({s.get("domain") for s in sources}), int(topic.get("independent_groups", len(sources))))
+    if groups < int(cfg["min_sources"]):
+        return f"{groups} independent syndication group(s) < min_sources {cfg['min_sources']}"
+    v = article.get("verification")
+    if not v or not v.get("claims_verified") or v.get("follow_up_rejected"):
+        return "verifier result missing or not passed"
+    content = payload.get("content") or ""
+    if 'class="pmst-sources"' not in content or AI_DISCLOSURE not in content:
+        return "sources footer / AI disclosure missing"
+    if payload.get("status") != POSTER_STATUS:
+        return f"status must be {POSTER_STATUS!r}"
+    return None
+
+
 def publish_all(ctx, api=None, env=None) -> Dict[str, Any]:
     cfg = ctx.cfg
     results = []
+    refusals: List[Dict[str, Any]] = []
     if not automation_enabled(env):
         out = {"results": [], "skipped": "AUTOMATION_ENABLED is false"}
         ctx.write("publish", out)
@@ -200,11 +244,14 @@ def publish_all(ctx, api=None, env=None) -> Dict[str, Any]:
     state_path = ctx.root / cfg["state_file"]
     state = load_state(state_path)
     media_items = {m["topic"]: m for m in ctx.read("media")["items"]}
+    from .source_gatherer import build_allowlist
+    allow = build_allowlist(cfg)
+    decisions = ctx.read("freshness")["decisions"] if ctx.has("freshness") else {}
     limit = max_posts(cfg, env)
     posted = 0
     for article in ctx.read("write")["articles"]:
         topic = article["topic"]
-        ext = external_id(topic["sources"][0]["url"])
+        ext = article_ext_id(topic)
         if article["draft"].get("problems"):
             results.append({"topic": topic["topic"], "result": "skipped", "reason": article["draft"]["problems"]})
             continue
@@ -218,11 +265,18 @@ def publish_all(ctx, api=None, env=None) -> Dict[str, Any]:
         status = POSTER_STATUS  # the poster never publishes; auto-publish belongs to the (future) reviewer
         payload = build_payload(cfg, article, media_items.get(topic["topic"], {}), status)
         slug = payload["slug"]
+        why = gate_check(cfg, article, decisions, payload, allow)
+        if why:
+            log.warning("publish gate refused %r: %s", topic["topic"], why)
+            refusals.append({"topic": topic["topic"], "reason": why})
+            results.append({"topic": topic["topic"], "result": "refused", "reason": why})
+            continue
         meta = {"external_id": ext, "status": status, "quality_score": article["verification"]["quality_score"],
                 "claims_verified": article["verification"]["claims_verified"], "flags": article["verification"]["flags"]}
         if ctx.dry_run:
             (ctx.run_dir / f"preview_{slug}.html").write_text(preview_html(payload, meta), encoding="utf-8")
             results.append({"topic": topic["topic"], "result": "dry_run", "slug": slug, **meta})
+            freshness.record_history(ctx, article, ext, slug, None, True)   # flagged dry_run: never blocks real posts
             continue
         if api.get_article_by_slug_quiet(slug) is not None:
             mark_posted(state_path, ext, slug, "exists")
@@ -235,9 +289,10 @@ def publish_all(ctx, api=None, env=None) -> Dict[str, Any]:
             results.append({"topic": topic["topic"], "result": "already_posted", "slug": slug})
             continue
         mark_posted(state_path, ext, slug, status)
+        freshness.record_history(ctx, article, ext, slug, created.get("id"), False)
         posted += 1
         results.append({"topic": topic["topic"], "result": "posted", "slug": slug, "id": created.get("id"), **meta})
-    out = {"results": results}
+    out = {"results": results, "gate_refusals": refusals}
     ctx.write("publish", out)
     return out
 

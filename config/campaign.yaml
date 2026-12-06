@@ -7,16 +7,45 @@ languages: [en]              # en | ne ; the writer uses languages[0]
 # Must match the site's category values: Spotlight tabs filter on these exact slugs (frontend
 # shared/utils/category.ts). The scout drops topics whose category is not in this list.
 categories: [nepal-news, entertainment, sports]
+# Owner decision 2026-12-06: search Google News in every listed edition (gl:lang), merged per keyword.
+google_news_editions: [US:en, NP:en]
 include_keywords: ["Nepal", "Nepali"]
 exclude_keywords: ["obituary", "crime scene", "nsfw"]
-# domain -> trust tier (1 best). Merged with config/sources.json (base_url + trust_tier).
+# domain -> trust tier (1 best). The ONLY trust source for the pipeline (owner decision 2026-12-06):
+# config/sources.json is legacy-scraper CSS selectors only and is NOT merged. Profiles may override entries.
 source_allowlist:
   reuters.com: 1
   apnews.com: 1
   bbc.com: 1
   kathmandupost.com: 1
   myrepublica.nagariknetwork.com: 2
+  # Owner decision 2026-12-06: Nepali English press, tier 2. An explicit subdomain entry matches only that
+  # host (and its subdomains), not the whole registrable domain.
+  thehimalayantimes.com: 2
+  english.onlinekhabar.com: 2
+  risingnepaldaily.com: 2
+  nepalnews.com: 2
+  # Owner decision 2026-12-06: major international / wire carriers.
+  washingtonpost.com: 1
+  abcnews.com: 1
+  abcnews.go.com: 1
+  thecanadianpressnews.ca: 1
+  theguardian.com: 1
+  aljazeera.com: 1
+  nzherald.co.nz: 2
+  # Owner decision 2026-12-06: official sources, tier 1. "*.gov.np" = suffix rule on a label boundary
+  # (mofa.gov.np ok; evilgov.np and gov.np.evil.com are not).
+  uscis.gov: 1
+  state.gov: 1
+  travel.state.gov: 1
+  np.usembassy.gov: 1
+  mofa.gov.np: 1
+  "*.gov.np": 1
 max_trust_tier: 2
+# Owner decision 2026-12-06: no repeats over time; fresh content or genuine follow-ups only.
+freshness_window_days: 30          # compare with posts/site articles from the last N days (env-overridable)
+freshness_prefilter_threshold: 0.25  # loose title-token Jaccard that makes a prior article "related" (no LLM below it)
+allow_follow_ups: true             # false = every related story is skipped as DUPLICATE
 recency_hours: 48
 min_sources: 2
 max_sources_per_topic: 3

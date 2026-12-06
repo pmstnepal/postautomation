@@ -2,15 +2,34 @@
 
 ## News pipeline (v2)
 
-Stages: scout -> gather -> write+verify -> media -> publish. Design and status: `docs/plan-automation.md`.
+### Mandatory step flow (reference: `pipeline/flow.py`)
+
+Every run executes these seven stages, in this order. None can be skipped by config, env or CLI.
+
+1. **scout** - find candidate topics -> `scout.json`
+2. **gather** - resolve and fetch allowlisted sources (>= `min_sources` syndication groups) -> `gather.json`
+3. **freshness** - NEW / DUPLICATE / FOLLOW_UP per topic -> `freshness.json`
+4. **write** - draft articles; refuses topics without a NEW/FOLLOW_UP verdict -> `write.json`
+5. **verify** - fact-check claims and score quality -> `verify.json`
+6. **media** - licensed image or title card -> `media.json`
+7. **publish** - gated POST as `pending` -> `publish.json`
+
+`--stage N` (1-7) redoes only stage N and requires valid files for stages 1..N-1, otherwise exit 1 with a message.
+Publish refuses (listed in `summary.json` `gate_refusals` with the reason) any draft lacking: a freshness verdict
+(NEW/FOLLOW_UP), >= `min_sources` syndication groups from allowlisted domains, a passed verifier result, the sources
+footer + AI disclosure, or status `pending`. `summary.json` `flow` lists `{stage, status, started, ended}` per stage.
+Trust: `config/campaign.yaml` `source_allowlist` (+ profile overrides) is the only trust source; `config/sources.json`
+is legacy-scraper selectors only.
+
+Design and status: `docs/plan-automation.md`.
 
     python -m pipeline.run --profile test --dry-run
     python -m pipeline.run --profile diaspora-us-2026w --set max_articles_per_run=2 --set dry_run=false
     python -m pipeline.run --run-id <id> --stage 3 --force     # redo one stage of an existing run
 
 Exit codes: `0` ok, `1` input error (e.g. missing earlier stage file), `2` budget exceeded or run outside the profile's
-`experiment_start..experiment_end` window (logged as an error, never a silent 0). `--stage 3` / `--force` moves
-`write.json` to `write.json.bak`. Each run also writes `runs/<run_id>/summary.json` (spend, Google News link-resolution
+`experiment_start..experiment_end` window (logged as an error, never a silent 0). `--stage N` / `--force` moves
+the freshness/write/verify file being redone to `*.json.bak`. Each run also writes `runs/<run_id>/summary.json` (spend, Google News link-resolution
 counts, fetch errors, per-topic write failures).
 
 The `test` profile never posts: it forces `dry_run: true` (previews only) and caps spend at $0.25. The poster only ever

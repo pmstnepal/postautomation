@@ -30,6 +30,27 @@ VERIFY_SCHEMA = {
     },
     "required": ["claims", "scores", "flags"],
 }
+# Follow-up mode adds two fields (required in the user prompt, fail-closed in code when absent).
+VERIFY_SCHEMA["properties"]["new_fact_checks"] = {
+    "type": "array", "items": {"type": "object", "properties": {"index": {"type": "integer"}, "supported": {"type": "boolean"}},
+                               "required": ["index", "supported"]}}
+VERIFY_SCHEMA["properties"]["repeated_fraction"] = {"type": "number"}
+REPEAT_REJECT = 0.5   # follow-up rejected when more than this share of the article repeats prior facts
+
+
+def check_follow_up(res: Dict[str, Any], fu: Dict[str, Any]) -> List[str]:
+    """Reasons to reject a follow-up (empty = ok). Missing verifier output fails closed."""
+    why = []
+    checks = {safe_int(c.get("index")): bool(c.get("supported")) for c in res.get("new_fact_checks", []) if isinstance(c, dict)}
+    bad = [i for i in range(len(fu["new_facts"])) if not checks.get(i, False)]
+    if bad:
+        why.append(f"new fact(s) not supported by sources: {bad}")
+    frac = res.get("repeated_fraction")
+    if not isinstance(frac, (int, float)) or isinstance(frac, bool):
+        why.append("verifier gave no repeated_fraction")
+    elif frac > REPEAT_REJECT:
+        why.append(f"follow-up mostly repeats the prior article ({frac:.2f} > {REPEAT_REJECT})")
+    return why
 
 
 def compute_quality(scores: Dict[str, Any]) -> float:
@@ -88,6 +109,13 @@ def verify_article(llm, cfg: Dict[str, Any], topic: Dict[str, Any], draft: Dict[
             f"{format_sources(topic['sources'], tag)}\n\n"
             f"<{tag} kind=\"article\">\n<h1>{escape_text(draft['title'])}</h1>\n{draft['html']}\n</{tag}>\n\n"
             f"<{tag} kind=\"claims\">\n{claims}\n</{tag}>")
+    fu = topic.get("follow_up")
+    if fu:
+        user += (f"\n\nThis is a FOLLOW-UP to an earlier article ({escape_text(fu['prior_title'])}). Also return "
+                 f"new_fact_checks (index, supported) for each new fact below, judged against the sources, and "
+                 f"repeated_fraction (0-1): the share of the article that merely repeats the earlier article's facts.\n"
+                 f"<{tag} kind=\"new_facts\">\n"
+                 + "\n".join(f"{i}. {escape_text(f)}" for i, f in enumerate(fu["new_facts"])) + f"\n</{tag}>")
     res = llm.call_tool(cfg["models"]["verifier"], load_prompt("verifier"), user, "verify_article",
                         "Verify each claim and score the article.", VERIFY_SCHEMA, max_tokens=2500,
                         label=f"verifier:{topic['topic'][:30]}")
@@ -104,40 +132,103 @@ def verify_article(llm, cfg: Dict[str, Any], topic: Dict[str, Any], draft: Dict[
     if unclaimed:
         quality = round(max(0.0, quality - min(UNCLAIMED_PENALTY_CAP, UNCLAIMED_PENALTY * len(unclaimed))), 1)
         flags.append("unclaimed facts in article body: " + "; ".join(unclaimed[:10]))
+    reject = check_follow_up(res, fu) if fu else []
+    if reject:
+        flags.append("follow-up rejected: " + "; ".join(reject))
     return {
+        "follow_up_rejected": reject,
         "claims": raw_claims,
         "scores": res.get("scores"),
         "quality_score": quality,
-        "claims_verified": all_verified and not draft.get("problems") and not unclaimed,
+        "claims_verified": all_verified and not draft.get("problems") and not unclaimed and not reject,
         "unclaimed": unclaimed,
         "flags": flags,
     }
 
 
-def run(ctx) -> Dict[str, Any]:
-    """Writer + verifier stage (stage 3). Resumable per topic; a failing topic is recorded and skipped."""
+def write_run(ctx) -> Dict[str, Any]:
+    """Stage write: one draft per topic. Refuses topics without a NEW/FOLLOW_UP freshness verdict. Resumable."""
     from . import writer
+    from .flow import FlowError
+    if not ctx.has("freshness"):
+        raise FlowError("write stage needs freshness.json (freshness is a mandatory stage before writing)")
     existing = ctx.read("write") if ctx.has("write") else {"articles": []}
     existing.setdefault("failures", [])
+    existing.setdefault("refused", [])
     done = {a["topic"]["topic"] for a in existing["articles"]}
+    fresh = ctx.read("freshness")["decisions"]
     for topic in ctx.read("gather")["topics"]:
         if topic["topic"] in done:
             continue
+        d = fresh.get(topic["topic"])
+        verdict = d.get("verdict") if isinstance(d, dict) else None
+        if verdict == "DUPLICATE":
+            continue   # recorded in freshness.json / summary.json
+        if verdict not in ("NEW", "FOLLOW_UP"):
+            existing["refused"] = [r for r in existing["refused"] if r.get("topic") != topic["topic"]]
+            existing["refused"].append({"topic": topic["topic"], "reason": "no freshness verdict (NEW/FOLLOW_UP)"})
+            log.warning("write refused for %r: no freshness verdict", topic["topic"])
+            continue
+        if verdict == "FOLLOW_UP":
+            from .freshness import follow_up_info
+            topic = dict(topic, follow_up=follow_up_info(d))
         try:
             draft = writer.write_article(ctx.llm, ctx.cfg, topic)
-            verification = verify_article(ctx.llm, ctx.cfg, topic, draft)
         except BudgetExceeded:
             ctx.write("write", existing)
             raise
         except Exception as e:  # anthropic errors, truncation, missing tool_use, malformed output
             msg = f"{type(e).__name__}: {redact_url(str(e))}"[:500]
-            log.warning("write/verify failed for %r: %s", topic["topic"], msg)
+            log.warning("write failed for %r: %s", topic["topic"], msg)
             existing["failures"] = [f for f in existing["failures"] if f.get("topic") != topic["topic"]]
             existing["failures"].append({"topic": topic["topic"], "error": msg})
             ctx.write("write", existing)
             continue
         existing["failures"] = [f for f in existing["failures"] if f.get("topic") != topic["topic"]]
-        existing["articles"].append({"topic": topic, "draft": draft, "verification": verification})
+        existing["articles"].append({"topic": topic, "draft": draft})
         ctx.write("write", existing)  # persist after each article so a crash does not repay tokens
     ctx.write("write", existing)
     return existing
+
+
+def verify_run(ctx) -> Dict[str, Any]:
+    """Stage verify: fact-check each drafted article; stores the result in write.json and verify.json.
+    An article whose verification errors out is dropped from write.json and recorded as a failure."""
+    wr = ctx.read("write")
+    wr.setdefault("failures", [])
+    kept, results = [], []
+    for art in wr["articles"]:
+        if art.get("verification"):
+            kept.append(art)
+        else:
+            topic, draft = art["topic"], art["draft"]
+            try:
+                art["verification"] = verify_article(ctx.llm, ctx.cfg, topic, draft)
+            except BudgetExceeded:
+                ctx.write("write", wr)
+                raise
+            except Exception as e:
+                msg = f"verify {type(e).__name__}: {redact_url(str(e))}"[:500]
+                log.warning("verify failed for %r: %s", topic["topic"], msg)
+                wr["failures"] = [f for f in wr["failures"] if f.get("topic") != topic["topic"]]
+                wr["failures"].append({"topic": topic["topic"], "error": msg})
+                continue
+            if art["verification"].get("follow_up_rejected"):
+                draft["problems"] = list(draft.get("problems") or []) + [
+                    "follow-up rejected: " + "; ".join(art["verification"]["follow_up_rejected"])]
+            kept.append(art)
+        v = art["verification"]
+        results.append({"topic": art["topic"]["topic"], "quality_score": v.get("quality_score"),
+                        "claims_verified": bool(v.get("claims_verified")), "flags": v.get("flags", [])})
+    wr["articles"] = kept
+    ctx.write("write", wr)
+    out = {"results": results}
+    ctx.write("verify", out)
+    return out
+
+
+def run(ctx) -> Dict[str, Any]:
+    """Write + verify in one call (kept for callers/tests that treat them together)."""
+    write_run(ctx)
+    verify_run(ctx)
+    return ctx.read("write")
