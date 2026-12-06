@@ -1,12 +1,21 @@
 """Layered campaign config: campaign.yaml -> profile -> PMST_<KEY> env -> --set k=v."""
 import copy
 import json
+import logging
 import os
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import yaml
+
+log = logging.getLogger(__name__)
+
+# Only tuning keys may come from PMST_<KEY> env vars. Safety settings (dry_run, api.*, approval_mode, image_ok_domains,
+# image_policy, state_file, models, prices, ...) are CLI/yaml only: dry_run=false and --target prod come from the CLI.
+ENV_OVERRIDABLE = frozenset({"target_audience", "focus_target", "regions", "languages", "categories",
+                             "include_keywords", "exclude_keywords", "recency_hours", "max_articles_per_run",
+                             "max_candidates", "token_budget_usd_per_run"})
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -59,8 +68,8 @@ def parse_overrides(pairs: Optional[List[str]]) -> Dict[str, Any]:
 # Dict keys under which brand-new sub-keys are legitimate (everything else must already exist in campaign.yaml).
 _OPEN_DICTS = {"prices", "source_allowlist"}
 
-LIST_KEYS = {"regions", "languages", "categories", "include_keywords", "exclude_keywords"}
-INT_KEYS = {"max_trust_tier", "recency_hours", "min_sources", "max_sources_per_topic", "source_token_cap",
+LIST_KEYS = {"regions", "languages", "categories", "include_keywords", "exclude_keywords", "image_ok_domains"}
+INT_KEYS = {"image_poll_timeout_s", "image_poll_interval_s","max_trust_tier", "recency_hours", "min_sources", "max_sources_per_topic", "source_token_cap",
             "max_articles_per_run", "max_candidates", "youtube.max_searches", "youtube.max_results"}
 FLOAT_KEYS = {"token_budget_usd_per_run", "auto_publish_threshold"}
 BOOL_KEYS = {"dry_run", "youtube.enabled"}
@@ -161,8 +170,8 @@ def normalize(cfg: Dict[str, Any]) -> Dict[str, Any]:
 def validate(cfg: Dict[str, Any]) -> None:
     if cfg["approval_mode"] not in ("manual", "auto"):
         raise ConfigError("approval_mode must be 'manual' or 'auto'")
-    if cfg["image_policy"] not in ("source_with_credit", "none"):
-        raise ConfigError("image_policy must be 'source_with_credit' or 'none'")
+    if cfg["image_policy"] not in ("licensed_or_card", "none"):
+        raise ConfigError("image_policy must be 'licensed_or_card' or 'none'")
     if cfg["media_layout"] not in ("none", "branded"):
         raise ConfigError("media_layout must be 'none' or 'branded'")
     langs = cfg["languages"]
@@ -170,6 +179,17 @@ def validate(cfg: Dict[str, Any]) -> None:
         raise ConfigError("languages must be a non-empty list of 'en'/'ne'")
     if int(cfg["min_sources"]) < 1:
         raise ConfigError("min_sources must be >= 1")
+
+
+def api_target(cfg: Dict[str, Any], name: str) -> Dict[str, Any]:
+    """The non-secret API settings for --target <name> (local|prod); ConfigError when absent or incomplete."""
+    t = (cfg.get("api") or {}).get(name)
+    if not isinstance(t, dict):
+        raise ConfigError(f"api target {name!r} is not defined in config (api.local / api.prod)")
+    miss = [k for k in ("base_url", "cognito_pool_id", "cognito_client_id", "region") if not t.get(k)]
+    if miss:
+        raise ConfigError(f"api.{name} is missing {miss}")
+    return t
 
 
 def load_config(
@@ -193,8 +213,13 @@ def load_config(
 
     for key in defaults:
         ev = env.get("PMST_" + key.upper())
-        if ev not in (None, ""):
-            cfg[key] = _coerce(ev)
+        if ev in (None, ""):
+            continue
+        if key not in ENV_OVERRIDABLE:
+            log.warning("ignoring env PMST_%s: %r is not env-overridable (safety setting; use the CLI --set)",
+                        key.upper(), key)
+            continue
+        cfg[key] = _coerce(ev)
 
     for key, val in (overrides or {}).items():
         _set_path(cfg, key, val)

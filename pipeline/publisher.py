@@ -10,6 +10,7 @@ import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
 
 import bleach
 import requests
@@ -80,10 +81,12 @@ def sources_footer(sources: List[Dict[str, Any]], image_credit: Optional[str] = 
         date = f" ({htmllib.escape(str(s['date'])[:10])})" if s.get("date") else ""
         items.append(f'<li><a href="{htmllib.escape(s["url"], quote=True)}" rel="nofollow noopener">{label}</a>{date}</li>')
     img = ""
-    if image_credit and image_source_url:
-        img = (f'<p>{htmllib.escape(image_credit)}, via '
-               f'<a href="{htmllib.escape(image_source_url, quote=True)}" rel="nofollow noopener">'
-               f'{htmllib.escape(registrable_domain(image_source_url))}</a></p>')
+    if image_credit:  # the single place image attribution is rendered (og / Commons; cards carry none)
+        link = ""
+        if image_source_url:
+            link = (f' – <a href="{htmllib.escape(image_source_url, quote=True)}" rel="nofollow noopener">'
+                    f'{htmllib.escape(urlparse(image_source_url).hostname or registrable_domain(image_source_url))}</a>')
+        img = f'<p>{htmllib.escape(image_credit)}{link}</p>'
     return (f'<section class="pmst-sources"><h3>Sources</h3>'
             f'<p class="pmst-ai-disclosure">{AI_DISCLOSURE}</p><ol>{"".join(items)}</ol>{img}</section>')
 

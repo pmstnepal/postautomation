@@ -4,7 +4,9 @@ target_audience: "Nepali diaspora in the US, 25-45"
 focus_target: "community, immigration, culture, entertainment"
 regions: [US, NP]            # geo codes for Google Trends / YouTube
 languages: [en]              # en | ne ; the writer uses languages[0]
-categories: [community, immigration, culture, entertainment, news, business, sports]
+# Must match the site's category values: Spotlight tabs filter on these exact slugs (frontend
+# shared/utils/category.ts). The scout drops topics whose category is not in this list.
+categories: [nepal-news, entertainment, sports]
 include_keywords: ["Nepal", "Nepali"]
 exclude_keywords: ["obituary", "crime scene", "nsfw"]
 # domain -> trust tier (1 best). Merged with config/sources.json (base_url + trust_tier).
@@ -27,8 +29,29 @@ experiment_start: null       # ISO date; run exits outside [start, end]
 experiment_end: null
 dry_run: true
 token_budget_usd_per_run: 1.0
-image_policy: source_with_credit   # source_with_credit | none
-media_layout: none                 # none | branded (Pillow frame + credit strip, photo untouched)
+# Image chain: (a) source og:image only if its domain is in image_ok_domains, (b) Wikimedia Commons (PD/CC0/CC BY/
+# CC BY-SA, credited), (c) branded title card. No AI images, no hotlinking, featuredImage is never sent.
+image_policy: licensed_or_card     # licensed_or_card | none
+image_ok_domains: []               # publishers that granted image permission, e.g. [kathmandupost.com]
+media_layout: none                 # none | branded (frame + credit strip on og/commons photos, photo untouched)
+image_poll_interval_s: 5           # wait for the image processor (media/u/<uuid>/thumb.webp on the CDN)
+image_poll_timeout_s: 90
+# API targets (non-secret). Pick with --target local|prod. Credentials come from files, see README.
+api:
+  local:                           # docker stack (D:/pmstmigrate DOCKER.md) + cognito-local emulator
+    base_url: http://localhost:8080
+    cognito_endpoint: http://localhost:9229
+    cognito_pool_id: local_5HNqZE90
+    cognito_client_id: eme9fqg3sa1uqalpsv18fcuz7
+    region: us-east-1
+    media_cdn: null                # no CDN locally: images end as image_pending
+  prod:
+    base_url: https://q9zxosk8f9.execute-api.us-east-1.amazonaws.com/prod/api
+    cognito_endpoint: null
+    cognito_pool_id: us-east-1_1dEqFgYNR
+    cognito_client_id: 7vs3hhs2v743l34d1j8jhqbnqk
+    region: us-east-1
+    media_cdn: https://d2f5kzshaq1nf6.cloudfront.net
 youtube:
   enabled: true
   max_searches: 5            # search.list costs 100 quota units each

@@ -73,12 +73,12 @@ def fetch_html(url: str, timeout: int = 15, max_redirects: int = 5) -> Tuple[str
     raise ValueError("too many redirects")
 
 
-def fetch_bytes(url: str, max_bytes: int, timeout: int = 20) -> Tuple[bytes, str]:
-    """SSRF-guarded binary fetch (used for images). Returns (data, content_type). Always closes the response."""
+def fetch_bytes(url: str, max_bytes: int, timeout: int = 20, ua: str = UA) -> Tuple[bytes, str]:
+    """SSRF-guarded binary fetch (images, JSON APIs). Returns (data, content_type). Always closes the response."""
     cur = url
     for _ in range(6):
         assert_safe_url(cur)
-        r = requests.get(cur, headers={"User-Agent": UA}, timeout=timeout, allow_redirects=False, stream=True)
+        r = requests.get(cur, headers={"User-Agent": ua}, timeout=timeout, allow_redirects=False, stream=True)
         try:
             if r.status_code in (301, 302, 303, 307, 308):
                 cur = urljoin(cur, r.headers.get("Location", ""))

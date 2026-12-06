@@ -24,7 +24,7 @@ def test_config_layering(tmp_path):
                              env={"PMST_TARGET_AUDIENCE": "env", "PMST_DRY_RUN": "false"}, base_dir=tmp_path)
     assert cfg["target_audience"] == "env"      # env beats profile
     assert cfg["max_articles_per_run"] == 7     # --set beats profile
-    assert cfg["dry_run"] is False              # coerced from env string
+    assert cfg["dry_run"] is True               # dry_run is NOT env-overridable
     assert cfg["models"] == {"a": "z", "b": "y"}
     with pytest.raises(cfgmod.ConfigError):
         cfgmod.load_config(None, {"nope": 1}, env={}, base_dir=tmp_path)
@@ -60,12 +60,12 @@ SOURCES = [
 
 
 def test_sources_footer():
-    f = publisher.sources_footer(SOURCES, "Image: © Reuters", "https://reuters.com/a")
+    f = publisher.sources_footer(SOURCES, "Photo: Reuters", "https://reuters.com/a")
     assert f.startswith('<section class="pmst-sources"><h3>Sources</h3>')
     assert publisher.AI_DISCLOSURE in f
     assert '<ol><li><a href="https://reuters.com/a?x=1&amp;y=2" rel="nofollow noopener">Reuters – Story A</a> (2026-01-02)</li>' in f
     assert "Story &lt;B&gt;" in f
-    assert "Image: © Reuters, via" in f and f.endswith("</section>")
+    assert "Photo: Reuters – <a" in f and "reuters.com</a></p>" in f and f.endswith("</section>")
 
 
 def test_sanitizer_strips_scripts_and_foreign_iframes_keeps_youtube():

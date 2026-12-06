@@ -1,6 +1,7 @@
 import requests
 import json
 import logging
+from urllib.parse import urlparse
 from typing import Dict, Any, Optional, List
 from datetime import datetime
 from api_integration.cognito_client import CognitoClient
@@ -113,8 +114,13 @@ class PMSTAPIClient:
             headers=headers, timeout=30)
         resp.raise_for_status()
         info = resp.json()
-        put = requests.put(info['presignedUrl'], data=data,
-                           headers={'Content-Type': content_type}, timeout=120)
+        url = info['presignedUrl']
+        parsed = urlparse(url)
+        host = (parsed.hostname or '').lower()
+        if parsed.scheme != 'https' or not host.endswith('.amazonaws.com'):
+            raise ValueError(f"refusing presigned upload to non-S3 URL (scheme={parsed.scheme!r}, host={host!r})")
+        put = requests.put(url, data=data, allow_redirects=False,
+                           headers={'Content-Type': content_type, 'Content-Length': str(len(data))}, timeout=120)
         put.raise_for_status()
         return info['objectKey']
 

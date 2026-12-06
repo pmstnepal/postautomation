@@ -46,7 +46,8 @@ class LLM:
     def client(self):
         if self._client is None:
             import anthropic
-            self._client = anthropic.Anthropic()  # reads ANTHROPIC_API_KEY
+            from .common import anthropic_key
+            self._client = anthropic.Anthropic(api_key=anthropic_key())  # env override, else PMST_ANTHROPIC_KEY_FILE
         return self._client
 
     def _save(self):

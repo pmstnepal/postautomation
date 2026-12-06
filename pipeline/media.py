@@ -1,28 +1,71 @@
-"""Stage 4: featured image (source og:image with credit), optional Pillow branded layout, upload via /media/upload."""
-import io
-import logging
-from typing import Any, Dict, Optional
+"""Stage 4: featured image via the licensed-first chain, then upload through /media/upload.
 
+image_policy "licensed_or_card" order:
+  a) source og:image, ONLY when the source's domain is in cfg["image_ok_domains"]  -> "Photo: <Publisher>"
+  b) Wikimedia Commons (PD / CC0 / CC BY / CC BY-SA)                                 -> "Photo: <Author>, <License>, via Wikimedia Commons"
+  c) branded 1200x630 title card made with Pillow                                    -> no credit needed
+Never AI images, never a hotlinked URL, never featuredImage: only imageKey = media/u/<uuid> is sent, and only after the
+image processor's thumb.webp is live on the CDN (otherwise the article is posted without an image: "image_pending").
+All network fetches use the SSRF-guarded fetch_bytes.
+"""
+import io
+import json
+import logging
+import re
+import time
+import warnings
+from typing import Any, Callable, Dict, List, Optional, Tuple
+from urllib.parse import quote, urlencode, urlparse
+
+from bs4 import BeautifulSoup
 from PIL import Image, ImageDraw, ImageFont
 
+from .common import external_id, registrable_domain
 from .source_gatherer import fetch_bytes
 
 log = logging.getLogger(__name__)
 BRAND_RGB = (0xFE, 0x52, 0x52)  # #fe5252
-MAX_IMAGE_BYTES = 10 * 1024 * 1024
+CARD_SIZE = (1200, 630)
+MAX_FETCH_BYTES = 10 * 1024 * 1024
+MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 MIN_WIDTH = 400
+MAX_IMAGE_PIXELS = 40_000_000
+ALLOWED_FORMATS = ("JPEG", "PNG", "WEBP", "GIF")
 FORMATS = {"JPEG": ("image/jpeg", ".jpg"), "PNG": ("image/png", ".png"), "WEBP": ("image/webp", ".webp")}
+COMMONS_API = "https://commons.wikimedia.org/w/api.php"
+COMMONS_UA = "PMSTNewsBot/1.0 (https://pmstusnepal.com; editorial image lookup) python-requests"
+STOPWORDS = {"the", "a", "an", "of", "in", "on", "at", "to", "for", "and", "or", "is", "are", "was", "with", "by",
+             "from", "as", "after", "over", "new", "says", "say"}
+# Free-licence short names Commons reports in extmetadata.LicenseShortName (NC/ND/GFDL/fair-use never match).
+_FREE_LICENSE = re.compile(r"^(cc0\b.*|public domain.*|pd[-\s].*|pdm\b.*|cc[- ]by(-sa)?[- ]\d.*)$", re.I)
+_RAW_KEY = re.compile(r"^uploads/raw/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.[a-z0-9]+$", re.I)
 
 
-def credit_line(source: Dict[str, Any]) -> str:
-    return f"Image: © {source.get('publisher') or source['domain']}"
+class MediaError(RuntimeError):
+    pass
 
 
-def validate_image(data: bytes) -> Image.Image:
-    img = Image.open(io.BytesIO(data))
-    img.load()
-    if img.format not in FORMATS:
-        raise ValueError(f"unsupported image format {img.format}")
+def raw_key_to_media_key(raw_key: str) -> str:
+    """uploads/raw/<uuid>.<ext> -> media/u/<uuid> (mirrors rawKeyToMediaKey in the Angular media-upload.service.ts and
+    the image processor's output prefix)."""
+    m = _RAW_KEY.match(raw_key or "")
+    if not m:
+        raise MediaError(f"unexpected upload key: {raw_key!r}")
+    return f"media/u/{m.group(1).lower()}"
+
+
+# ---- image handling ----------------------------------------------------------------
+
+def load_image(data: bytes) -> Image.Image:
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", Image.DecompressionBombWarning)  # warning -> error, scoped to this call
+        old = Image.MAX_IMAGE_PIXELS
+        Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
+        try:
+            img = Image.open(io.BytesIO(data), formats=ALLOWED_FORMATS)
+            img.load()
+        finally:
+            Image.MAX_IMAGE_PIXELS = old
     if img.width < MIN_WIDTH:
         raise ValueError(f"image too small ({img.width}px)")
     return img
@@ -36,55 +79,260 @@ def branded_layout(img: Image.Image, credit: str) -> Image.Image:
     canvas = Image.new("RGB", (img.width + 2 * border, img.height + border + strip), BRAND_RGB)
     canvas.paste(img, (border, border))
     draw = ImageDraw.Draw(canvas)
-    try:
-        font = ImageFont.load_default(size=max(12, strip // 2))
-    except TypeError:  # Pillow < 10.1
-        font = ImageFont.load_default()
-    draw.text((border + 6, border + img.height + strip // 4), credit, fill=(255, 255, 255), font=font)
+    draw.text((border + 6, border + img.height + strip // 4), credit, fill=(255, 255, 255),
+              font=_font(max(12, strip // 2)))
     return canvas
 
 
 def encode(img: Image.Image, fmt: str) -> bytes:
     buf = io.BytesIO()
-    img.save(buf, format=fmt, quality=88) if fmt in ("JPEG", "WEBP") else img.save(buf, format=fmt)
+    if fmt == "JPEG":
+        img.convert("RGB").save(buf, format="JPEG", quality=88)
+    elif fmt == "WEBP":
+        img.save(buf, format="WEBP", quality=88)
+    else:
+        img.save(buf, format=fmt)
     return buf.getvalue()
 
 
+def prepare_upload(img: Image.Image, layout_credit: Optional[str] = None,
+                   default_fmt: str = "JPEG") -> Tuple[bytes, str, str]:
+    """-> (bytes, content_type, extension). Only jpeg/png/webp are uploaded; anything else (GIF, TIFF, BMP, ...) and
+    anything with a branded frame becomes JPEG. Raises MediaError above 50 MB."""
+    fmt = img.format if img.format in FORMATS else default_fmt
+    if layout_credit is not None:
+        img, fmt = branded_layout(img, layout_credit), "JPEG"
+    data = encode(img, fmt)
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise MediaError(f"image is {len(data)} bytes, above the {MAX_UPLOAD_BYTES} byte upload limit")
+    ctype, ext = FORMATS[fmt]
+    return data, ctype, ext
+
+
+_FONT_CANDIDATES = ("NirmalaUI.ttf", "segoeuib.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf", "arial.ttf")
+
+
+def _font(size: int):
+    for name in _FONT_CANDIDATES:  # Nirmala UI first: it also renders Devanagari headlines on Windows
+        try:
+            return ImageFont.truetype(name, size)
+        except OSError:
+            continue
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:  # Pillow < 10.1
+        return ImageFont.load_default()
+
+
+def _wrap(draw: ImageDraw.ImageDraw, text: str, font, width: int, max_lines: int) -> List[str]:
+    lines: List[str] = []
+    cur = ""
+    for word in text.split():
+        trial = f"{cur} {word}".strip()
+        if draw.textlength(trial, font=font) <= width or not cur:
+            cur = trial
+        else:
+            lines.append(cur)
+            cur = word
+    if cur:
+        lines.append(cur)
+    if len(lines) > max_lines:
+        lines = lines[:max_lines]
+        lines[-1] = lines[-1].rstrip(" .,") + "..."
+    return lines
+
+
+def make_card(headline: str) -> Image.Image:
+    """Branded 1200x630 title card: dark background, #fe5252 accent bar, headline, 'PMST US-Nepal' mark."""
+    w, h = CARD_SIZE
+    img = Image.new("RGB", CARD_SIZE, (24, 24, 27))
+    d = ImageDraw.Draw(img)
+    d.rectangle([0, 0, 24, h], fill=BRAND_RGB)
+    d.rectangle([80, 96, 200, 104], fill=BRAND_RGB)
+    font = _font(64)
+    lines = _wrap(d, headline.strip() or "PMST US-Nepal", font, w - 80 - 80, 5)
+    y = 140
+    for line in lines:
+        d.text((80, y), line, fill=(255, 255, 255), font=font)
+        y += 80
+    d.text((80, h - 90), "PMST US-Nepal", fill=BRAND_RGB, font=_font(40))
+    return img
+
+
+# ---- sources a) og:image  b) Wikimedia Commons ---------------------------------------
+
+def og_candidate(cfg: Dict[str, Any], topic: Dict[str, Any]) -> Optional[Dict[str, str]]:
+    """First source (best tier first) with an og:image whose domain the owner cleared in image_ok_domains."""
+    ok = {registrable_domain(d) for d in (cfg.get("image_ok_domains") or [])}
+    for s in topic["sources"]:
+        if s.get("image") and registrable_domain(s["url"]) in ok:
+            return {"image_url": s["image"], "credit": f"Photo: {s.get('publisher') or s['domain']}",
+                    "page_url": s["url"]}
+    return None
+
+
+# Public-domain variants that are US-only (not worldwide PD) are excluded; PD-self, PD-old, CC0 stay.
+_US_ONLY_PD = re.compile(r"\bpd[-\s]?us|united states|\bu\.?s\.? (government|gov)", re.I)
+_CC_BY = re.compile(r"^cc[- ]by", re.I)
+
+
+def commons_license_ok(short_name: Optional[str]) -> bool:
+    s = (short_name or "").strip()
+    return bool(s and _FREE_LICENSE.match(s) and not _US_ONLY_PD.search(s))
+
+
+def _meta(info: Dict[str, Any], key: str) -> str:
+    return str((info.get("extmetadata", {}).get(key) or {}).get("value") or "").strip()
+
+
+def commons_credit(info: Dict[str, Any]) -> Optional[str]:
+    """'Photo: <Author>, <License>, via Wikimedia Commons', or None when the file is not freely reusable."""
+    lic = _meta(info, "LicenseShortName")
+    if not commons_license_ok(lic) or _meta(info, "NonFree").lower() in ("true", "1", "yes") \
+            or _meta(info, "Restrictions"):
+        return None
+    lic_url = _meta(info, "LicenseUrl")
+    if _CC_BY.match(lic):  # CC BY / BY-SA credit must carry the licence link; fail closed without a valid one
+        u = urlparse(lic_url)
+        if u.scheme not in ("http", "https") or not (u.hostname or "").endswith("creativecommons.org"):
+            return None
+        lic = f"{lic} ({lic_url})"
+    author = BeautifulSoup(_meta(info, "Artist"), "lxml").get_text(" ", strip=True)[:120]
+    if not author:
+        if not re.match(r"(?i)^(cc0|public domain|pd|pdm)", lic):
+            return None  # CC BY / BY-SA require attribution; no author, no use
+        author = "Unknown author"
+    return f"Photo: {author}, {lic}, via Wikimedia Commons"
+
+
+def commons_queries(topic_text: str) -> List[str]:
+    words = [w for w in re.findall(r"[\w'-]+", topic_text) if w.lower() not in STOPWORDS]
+    qs = [" ".join(words[:6])]
+    if len(words) > 3:
+        qs.append(" ".join(words[:3]))
+    return [q for q in qs if q]
+
+
+def commons_search(query: str, fetch: Callable = fetch_bytes) -> List[Dict[str, Any]]:
+    params = {"action": "query", "format": "json", "generator": "search", "gsrnamespace": 6, "gsrlimit": 10,
+              "gsrsearch": f"{query} filetype:bitmap", "prop": "imageinfo",
+              "iiprop": "url|mime|size|extmetadata", "iiurlwidth": 1600,
+              "iiextmetadatafilter": "LicenseShortName|LicenseUrl|Artist|NonFree|Restrictions"}
+    data, _ = fetch(f"{COMMONS_API}?{urlencode(params, quote_via=quote)}", 2_000_000, ua=COMMONS_UA)
+    pages = (json.loads(data).get("query") or {}).get("pages") or {}
+    out = []
+    for p in sorted(pages.values(), key=lambda p: p.get("index", 0)):
+        info = (p.get("imageinfo") or [None])[0]
+        if info:
+            out.append(info)
+    return out
+
+
+def commons_candidate(topic: Dict[str, Any], fetch: Callable = fetch_bytes) -> Optional[Dict[str, str]]:
+    for q in commons_queries(topic["topic"]):
+        for info in commons_search(q, fetch):
+            credit = commons_credit(info)
+            url = info.get("thumburl") or info.get("url")
+            if credit and url and info.get("mime") in ("image/jpeg", "image/png", "image/webp") \
+                    and int(info.get("width") or 0) >= MIN_WIDTH:
+                return {"image_url": url, "credit": credit, "page_url": info.get("descriptionurl") or url,
+                        "ua": COMMONS_UA}
+    return None
+
+
+# ---- upload + readiness poll ------------------------------------------------------------
+
+def wait_until_ready(cdn: Optional[str], image_key: str, interval: float, timeout: float,
+                     fetch: Callable = fetch_bytes, sleep: Callable = time.sleep,
+                     clock: Callable = time.monotonic) -> bool:
+    """Poll <cdn>/<imageKey>/thumb.webp (the image processor's marker output) until it exists or timeout."""
+    if not cdn:
+        return False
+    url = f"{cdn.rstrip('/')}/{image_key}/thumb.webp"
+    deadline = clock() + timeout
+    while True:
+        try:
+            fetch(url, MAX_FETCH_BYTES)
+            return True
+        except Exception as e:  # 403/404 until the processor finishes
+            log.debug("image not ready yet (%s): %s", url, e)
+        if clock() + interval > deadline:
+            return False
+        sleep(interval)
+
+
 def process_article(cfg: Dict[str, Any], article: Dict[str, Any], api=None, dry_run: bool = True,
-                    fetch=fetch_bytes) -> Dict[str, Any]:
+                    fetch: Callable = fetch_bytes, media_cdn: Optional[str] = None,
+                    sleep: Callable = time.sleep, clock: Callable = time.monotonic) -> Dict[str, Any]:
     topic = article["topic"]
-    primary = topic["sources"][0]
     result: Dict[str, Any] = {"topic": topic["topic"], "imageKey": None, "image_credit": None,
-                              "image_source_url": None, "youtubeLink": (topic.get("youtube") or {}).get("url")}
+                              "image_source_url": None, "image_source": "none",
+                              "youtubeLink": (topic.get("youtube") or {}).get("url")}
     if cfg["image_policy"] == "none":
         return result
-    # first source (best tier first) that has an og:image
-    src = next((s for s in topic["sources"] if s.get("image")), None)
-    if not src:
-        return result
     try:
-        data, _ctype = fetch(src["image"], MAX_IMAGE_BYTES)
-        img = validate_image(data)
-        fmt = img.format
-        if cfg["media_layout"] == "branded":
-            img = branded_layout(img, credit_line(src))
-            fmt = "JPEG"
-            data = encode(img, fmt)
-        ctype, ext = FORMATS[fmt]
-        result.update(image_credit=credit_line(src), image_source_url=src["url"], image_url=src["image"],
-                      content_type=ctype, bytes=len(data))
+        origin, cand, img = "card", None, None
+        for name, finder in (("og", lambda: og_candidate(cfg, topic)),
+                             ("commons", lambda: commons_candidate(topic, fetch))):
+            try:
+                cand = finder()
+                if not cand:
+                    continue
+                kw = {"ua": cand["ua"]} if cand.get("ua") else {}
+                data, _ctype = fetch(cand["image_url"], MAX_FETCH_BYTES, **kw)
+                img, origin = load_image(data), name
+                break
+            except Exception as e:  # try the next link of the chain
+                log.warning("%s image skipped for %r: %s", name, topic["topic"], e)
+                result.setdefault("image_errors", []).append(f"{name}: {e}")
+                cand = None
+        if img is None:
+            img = make_card(article["draft"]["title"])
+            cand = {"credit": None, "page_url": None}
+        credit = cand["credit"]
+        framed = credit if (cfg.get("media_layout") == "branded" and origin != "card") else None
+        data, ctype, ext = prepare_upload(img, framed, "PNG" if origin == "card" else "JPEG")
+        result.update(image_origin=origin, content_type=ctype, bytes=len(data))
         if dry_run or api is None:
-            result["upload"] = "skipped (dry run)"
-        else:
-            result["imageKey"] = api.upload_media(f"{primary['domain'].replace('.', '-')}{ext}", ctype, data)
-    except Exception as e:  # image is optional; never fail the article for it
+            result.update(image_source=origin, image_credit=credit, image_source_url=cand["page_url"],
+                          upload="skipped (dry run)")
+            return result
+        raw_key = api.upload_media(f"pmst-{origin}{ext}", ctype, data)
+        image_key = raw_key_to_media_key(raw_key)
+        ready = wait_until_ready(media_cdn, image_key, float(cfg["image_poll_interval_s"]),
+                                 float(cfg["image_poll_timeout_s"]), fetch, sleep, clock)
+        if ready:
+            result.update(imageKey=image_key, image_source=origin, image_credit=credit,
+                          image_source_url=cand["page_url"])
+        else:  # never post a key that does not resolve yet; also no credit for an image that is not shown
+            log.warning("image for %r not ready on the CDN; posting without image (%s)", topic["topic"], image_key)
+            result.update(image_source="image_pending", pending_image_key=image_key)
+    except Exception as e:  # the image is optional; never fail the article for it
         log.warning("image skipped for %r: %s", topic["topic"], e)
         result["image_error"] = str(e)
     return result
 
 
-def run(ctx, api=None) -> Dict[str, Any]:
-    items = [process_article(ctx.cfg, a, api, ctx.dry_run) for a in ctx.read("write")["articles"]]
+def uploadable_articles(ctx) -> List[Dict[str, Any]]:
+    """Articles the publish stage will actually POST: not already in the state file, no draft problems, within the
+    max-posts limit. Mirrors publisher.publish_all's skip order so no image is uploaded for an article it drops."""
+    from . import publisher
+    state = publisher.load_state(ctx.root / ctx.cfg["state_file"])
+    limit = publisher.max_posts(ctx.cfg)
+    out = []
+    for a in ctx.read("write")["articles"]:
+        if a["draft"].get("problems"):
+            continue
+        if external_id(a["topic"]["sources"][0]["url"]) in state:
+            continue
+        if len(out) >= limit:
+            break
+        out.append(a)
+    return out
+
+
+def run(ctx, api=None, media_cdn: Optional[str] = None) -> Dict[str, Any]:
+    items = [process_article(ctx.cfg, a, api, ctx.dry_run, media_cdn=media_cdn) for a in uploadable_articles(ctx)]
     out = {"items": items}
     ctx.write("media", out)
     return out

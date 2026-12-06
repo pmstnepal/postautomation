@@ -17,7 +17,7 @@ from typing import Optional
 
 from . import config as cfgmod
 from . import media, publisher, source_gatherer, trend_scout, verifier
-from .common import RunContext
+from .common import CredentialsError, RunContext, poster_credentials, youtube_key
 from .llm import BudgetExceeded, LLM
 
 log = logging.getLogger("pipeline")
@@ -53,15 +53,21 @@ def backup_stage(ctx, name: str) -> None:
         log.info("moved %s to %s", p.name, bak.name)
 
 
-def write_summary(ctx, llm, exit_code: int) -> None:
-    """runs/<id>/summary.json: spend, resolve stats, failures and fetch errors in one place."""
+def write_summary(ctx, llm, exit_code: int, target: Optional[str] = None) -> None:
+    """runs/<id>/summary.json: target, spend, posted articles, image source per article, resolve stats, failures."""
     def load(name):
         try:
             return ctx.read(name)
         except (FileNotFoundError, json.JSONDecodeError):
             return {}
     scout, gather, write = load("scout"), load("gather"), load("write")
-    doc = {"run_id": ctx.run_id, "exit_code": exit_code, "spent_usd": round(llm.spent, 6),
+    media_items, publish = load("media").get("items", []), load("publish")
+    images = [{"topic": m.get("topic"), "image_source": m.get("image_source", "none")} for m in media_items]
+    doc = {"run_id": ctx.run_id, "target": target, "exit_code": exit_code, "dry_run": ctx.dry_run,
+           "spent_usd": round(llm.spent, 6),
+           "posted": [{"id": r.get("id"), "slug": r.get("slug"), "status": r.get("status")}
+                      for r in publish.get("results", []) if r.get("result") == "posted"],
+           "images": images, "image_pending": sum(1 for i in images if i["image_source"] == "image_pending"),
            "resolve_stats": gather.get("resolve_stats"),
            "fetch_errors": (scout.get("fetch_errors") or []) + [e["error"] for e in gather.get("fetch_errors", [])],
            "topics_scouted": len(scout.get("topics", [])), "topics_gathered": len(gather.get("topics", [])),
@@ -70,18 +76,22 @@ def write_summary(ctx, llm, exit_code: int) -> None:
     log.info("summary: %s", {k: v for k, v in doc.items() if k != "fetch_errors"})
 
 
-def build_api(env=None):
-    env = os.environ if env is None else env
+def build_api(cfg, target: str, env=None):
+    """Log in as the newsdesk poster bot on the chosen target. Non-secret settings come from cfg['api'][target];
+    the username/password come from the credentials file. Only the file path and username are ever logged."""
     from api_integration.cognito_client import CognitoClient
     from api_integration.pmst_api import PMSTAPIClient
-    need = ["COGNITO_POOL_ID", "COGNITO_CLIENT_ID", "COGNITO_USERNAME", "COGNITO_PASSWORD", "API_BASE_URL"]
-    missing = [k for k in need if not env.get(k)]
-    if missing:
-        raise SystemExit(f"Missing env vars for API access: {missing}")
-    cog = CognitoClient(env["COGNITO_POOL_ID"], env["COGNITO_CLIENT_ID"])
-    if not cog.authenticate(env["COGNITO_USERNAME"], env["COGNITO_PASSWORD"]):
-        raise SystemExit("Cognito authentication failed")
-    return PMSTAPIClient(env["API_BASE_URL"], cog)
+    t = cfgmod.api_target(cfg, target)
+    try:
+        path, username, password = poster_credentials(env)
+    except CredentialsError as e:
+        raise SystemExit(str(e))
+    log.info("API target=%s base_url=%s credentials file=%s user=%s", target, t["base_url"], path, username)
+    cog = CognitoClient(t["cognito_pool_id"], t["cognito_client_id"], region=t["region"],
+                        endpoint_url=t.get("cognito_endpoint"), use_env_secret=False)
+    if not cog.authenticate(username, password):
+        raise SystemExit(f"Cognito authentication failed for user {username} (target {target})")
+    return PMSTAPIClient(t["base_url"], cog)
 
 
 def in_experiment_window(cfg, today: Optional[date] = None) -> bool:
@@ -102,13 +112,12 @@ def main(argv=None) -> int:
     ap.add_argument("--run-id")
     ap.add_argument("--dry-run", action="store_true", help="force dry_run=true")
     ap.add_argument("--force", action="store_true", help="re-run stages even if output exists")
+    ap.add_argument("--target", choices=["local", "prod"], default="local",
+                    help="API target from config api.<name> (default local; prod needs the newsdesk credentials file)")
+    ap.add_argument("--max-posts", type=int, metavar="N", help="override max_articles_per_run (first live test: 1)")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    try:
-        from dotenv import load_dotenv
-        load_dotenv(ROOT / ".env")
-    except ImportError:
-        pass
+    # No .env loading on the pipeline path: a repo file must not be able to change safety settings.
 
     if not publisher.automation_enabled():
         log.warning("AUTOMATION_ENABLED is false; exiting")
@@ -117,6 +126,10 @@ def main(argv=None) -> int:
     overrides = cfgmod.parse_overrides(args.sets)
     if args.dry_run:
         overrides["dry_run"] = True
+    if args.max_posts is not None:
+        if args.max_posts < 1:
+            ap.error("--max-posts must be >= 1")
+        overrides["max_articles_per_run"] = args.max_posts
     cfg = cfgmod.load_config(args.profile, overrides)
     if not in_experiment_window(cfg):
         log.error("Outside experiment window (%s..%s, today %s UTC); refusing to run. Update the profile or pass "
@@ -129,7 +142,16 @@ def main(argv=None) -> int:
     cfgmod.write_resolved(cfg, run_dir, args.profile, overrides)
     llm = LLM(cfg, usage_path=run_dir / "usage.json")
     ctx = RunContext(run_id, cfg, ROOT, llm=llm)
-    log.info("run %s dry_run=%s approval_mode=%s", run_id, ctx.dry_run, cfg["approval_mode"])
+    log.info("run %s target=%s dry_run=%s approval_mode=%s max_posts=%s", run_id, args.target, ctx.dry_run,
+             cfg["approval_mode"], cfg["max_articles_per_run"])
+    target_cfg = cfgmod.api_target(cfg, args.target)
+
+    api_cache = []
+
+    def get_api():  # one login per run, shared by the media and publish stages
+        if not api_cache:
+            api_cache.append(build_api(cfg, args.target))
+        return api_cache[0]
 
     todo = [args.stage] if args.stage else sorted(STAGES)
     code = EXIT_OK
@@ -142,7 +164,7 @@ def main(argv=None) -> int:
                 continue
             log.info("stage %d: %s", n, name)
             if n == 1:
-                trend_scout.run(ctx, os.getenv("YOUTUBE_API_KEY"))
+                trend_scout.run(ctx, youtube_key() if cfg["youtube"]["enabled"] else None)
             elif n == 2:
                 source_gatherer.run(ctx)
             elif n == 3:
@@ -150,16 +172,16 @@ def main(argv=None) -> int:
                     backup_stage(ctx, "write")
                 verifier.run(ctx)  # per-topic resumable
             elif n == 4:
-                media.run(ctx, None if ctx.dry_run else build_api())
+                media.run(ctx, None if ctx.dry_run else get_api(), target_cfg.get("media_cdn"))
             elif n == 5:
-                publisher.run(ctx, None if ctx.dry_run else build_api())
+                publisher.run(ctx, None if ctx.dry_run else get_api())
     except BudgetExceeded as e:
         log.error("ABORT: %s", e)
         code = EXIT_BLOCKED
     except StageInputError as e:
         log.error("%s", e)
         code = EXIT_INPUT
-    write_summary(ctx, llm, code)
+    write_summary(ctx, llm, code, args.target)
     log.info("done; artifacts in %s (spent ~$%.4f)", run_dir, llm.spent)
     return code
 

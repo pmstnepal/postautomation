@@ -11,13 +11,15 @@ from datetime import datetime, timedelta
 class CognitoClient:
     """Amazon Cognito authentication client"""
     
-    def __init__(self, pool_id: str, client_id: str, region: str = None, client_secret: str = None):
+    def __init__(self, pool_id: str, client_id: str, region: str = None, client_secret: str = None,
+                 endpoint_url: str = None, use_env_secret: bool = True):
         region = region or os.getenv('COGNITO_REGION') or 'us-east-1'
         self.pool_id = pool_id
         self.client_id = client_id
-        self.client_secret = client_secret or os.getenv('COGNITO_CLIENT_SECRET') or None
+        self.client_secret = client_secret or (os.getenv('COGNITO_CLIENT_SECRET') if use_env_secret else None) or None
         self.region = region
-        self.client = boto3.client('cognito-idp', region_name=region)
+        kw = {'endpoint_url': endpoint_url} if endpoint_url else {}  # cognito-local emulator for the local target
+        self.client = boto3.client('cognito-idp', region_name=region, **kw)
         self.logger = logging.getLogger(__name__)
         self._access_token = None
         self._id_token = None

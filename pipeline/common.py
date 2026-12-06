@@ -1,10 +1,11 @@
 """Shared helpers: run context (stage files), hashing, domains."""
 import hashlib
 import json
+import logging
 import os
 import re
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterable, Optional, Tuple
 from urllib.parse import urlparse, urlsplit, urlunsplit, parse_qsl, urlencode
 
 TRACKING_PARAMS = {"fbclid", "gclid", "ref", "ocid", "cmpid"}
@@ -82,6 +83,93 @@ def safe_int(value: Any, default: int = -1) -> int:
         return int(value)
     except (TypeError, ValueError):
         return default
+
+
+# ---- secrets from owner-only KEY=VALUE files (never from the repo, never logged) -------------------
+
+log = logging.getLogger(__name__)
+PMST_DIR = Path.home() / ".pmst"   # owner-only credential folder (outside the repo)
+
+
+class CredentialsError(RuntimeError):
+    """Credentials file missing/unreadable/incomplete. Messages carry the PATH and key NAMES only, never values."""
+
+
+def read_env_file(path, required: Iterable[str] = ()) -> Dict[str, str]:
+    """Parse a KEY=VALUE file (UTF-8, blank and # lines ignored, split on the first '='). Fails closed."""
+    p = Path(path)
+    try:
+        text = p.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        raise CredentialsError(f"credentials file not found: {p}") from None
+    except (OSError, UnicodeDecodeError):
+        # `from None`: a decode error message can embed file bytes
+        raise CredentialsError(f"credentials file unreadable (permissions or not UTF-8): {p}") from None
+    values: Dict[str, str] = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        v = v.strip()
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+            v = v[1:-1]
+        values[k.strip()] = v
+    missing = [k for k in required if not values.get(k)]
+    if missing:
+        raise CredentialsError(f"credentials file {p} is missing key(s): {missing}")
+    return values
+
+
+def secret_path(env_var: str, filename: str, env=None) -> Path:
+    env = os.environ if env is None else env
+    override = env.get(env_var)
+    if not override:
+        return PMST_DIR / filename
+    p = Path(override).expanduser().resolve()
+    repo = Path(__file__).resolve().parent.parent
+    if p == repo or repo in p.parents:
+        raise CredentialsError(f"{env_var} points inside the repository ({p}); credential files must live outside it")
+    log.warning("%s override in use; resolved path: %s", env_var, p)
+    return p
+
+
+def poster_credentials(env=None) -> Tuple[Path, str, str]:
+    """(path, username, password) for the newsdesk poster bot (role user; server forces pending)."""
+    path = secret_path("PMST_POSTER_CREDENTIALS_FILE", "newsdesk.env", env)
+    v = read_env_file(path, ("COGNITO_USERNAME", "COGNITO_PASSWORD"))
+    return path, v["COGNITO_USERNAME"], v["COGNITO_PASSWORD"]
+
+
+def reviewer_credentials(env=None) -> Tuple[Path, str, str]:
+    """(path, username, password) for the reviewer bot (moderator). Loader only; the reviewer is Phase 2."""
+    path = secret_path("PMST_REVIEWER_CREDENTIALS_FILE", "reviewbot.env", env)
+    v = read_env_file(path, ("COGNITO_USERNAME", "COGNITO_PASSWORD"))
+    return path, v["COGNITO_USERNAME"], v["COGNITO_PASSWORD"]
+
+
+def anthropic_key(env=None) -> str:
+    """ANTHROPIC_API_KEY env var (dev override) else the PMST_ANTHROPIC_KEY_FILE file. Fails closed."""
+    env = os.environ if env is None else env
+    if env.get("ANTHROPIC_API_KEY"):
+        return env["ANTHROPIC_API_KEY"]
+    return read_env_file(secret_path("PMST_ANTHROPIC_KEY_FILE", "anthropic.env", env), ("ANTHROPIC_API_KEY",))["ANTHROPIC_API_KEY"]
+
+
+def youtube_key(env=None) -> Optional[str]:
+    """YOUTUBE_API_KEY env var (dev override) else the PMST_YOUTUBE_KEY_FILE file. Optional: a missing file means
+    None (YouTube sources are skipped). A present-but-broken file still raises."""
+    env = os.environ if env is None else env
+    if env.get("YOUTUBE_API_KEY"):
+        return env["YOUTUBE_API_KEY"]
+    path = secret_path("PMST_YOUTUBE_KEY_FILE", "youtube.env", env)
+    try:
+        return read_env_file(path, ("YOUTUBE_API_KEY",))["YOUTUBE_API_KEY"]
+    except CredentialsError:
+        if not path.exists():
+            log.info("YouTube key file not found (%s); skipping YouTube sources", path)
+            return None
+        raise
 
 
 def http_get(url: str, timeout: int = 20, **kw):

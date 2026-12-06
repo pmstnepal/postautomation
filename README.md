@@ -20,8 +20,45 @@ future reviewer). `--set` accepts comma-separated strings for list keys (`--set 
 Config layers (later wins): `config/campaign.yaml` -> `profiles/<name>.yaml` -> `PMST_<KEY>` env -> `--set k=v`.
 Each run writes `runs/<run_id>/{config,scout,gather,write,media,publish,usage}.json` and, in dry-run,
 `preview_<slug>.html`. Defaults are safe: `dry_run: true`, `approval_mode: manual` (articles are POSTed as `pending`).
-Env: `ANTHROPIC_API_KEY`, `YOUTUBE_API_KEY`, `COGNITO_*`, `API_BASE_URL`, `AUTOMATION_ENABLED` (kill switch),
-`MAX_POSTS_PER_RUN`. Tests: `python -m pytest tests`.
+Env: `AUTOMATION_ENABLED` (kill switch), `MAX_POSTS_PER_RUN`, `--target` (run_pipeline.bat; a persistent PMST_TARGET env var is ignored). Tests: `python -m pytest tests`.
+
+### Targets, credentials and secrets
+
+    python -m pipeline.run --target local --profile test --dry-run          # default target: local
+    run_pipeline.bat --target prod --profile diaspora-us-2026w --set dry_run=false --max-posts 1   # first live test
+
+`--target local|prod` selects `api.local` / `api.prod` in `config/campaign.yaml` (non-secret: base URL, Cognito pool and
+client ids, region, media CDN). `local` = the docker stack (`http://localhost:8080`, cognito-local on `:9229`).
+`--max-posts N` overrides `max_articles_per_run`. Login is Cognito `USER_PASSWORD_AUTH` (no client secret) with the ID token.
+
+**No passwords or API keys are read from env or the repo.** They live in owner-only `KEY=VALUE` files (UTF-8, `#` comments
+ok) in `%USERPROFILE%\.pmst\`; the run logs the file path and username only, never values. A missing or incomplete file
+stops the run with an error naming the path.
+
+| File (default) | Override env var | Keys |
+|---|---|---|
+| `newsdesk.env` (poster bot, role user, server forces pending) | `PMST_POSTER_CREDENTIALS_FILE` | `COGNITO_USERNAME`, `COGNITO_PASSWORD` |
+| `reviewbot.env` (reviewer, Phase 2, not used yet) | `PMST_REVIEWER_CREDENTIALS_FILE` | `COGNITO_USERNAME`, `COGNITO_PASSWORD` |
+| `anthropic.env` | `PMST_ANTHROPIC_KEY_FILE` | `ANTHROPIC_API_KEY` |
+| `youtube.env` (optional: absent = YouTube sources skipped) | `PMST_YOUTUBE_KEY_FILE` | `YOUTUBE_API_KEY` |
+
+The owner creates `anthropic.env` and `youtube.env` themselves, one line each, placeholder shown:
+
+    ANTHROPIC_API_KEY=sk-ant-REPLACE_ME
+    YOUTUBE_API_KEY=REPLACE_ME
+
+Env vars `ANTHROPIC_API_KEY` / `YOUTUBE_API_KEY` still override the files for development.
+
+### Images (`image_policy: licensed_or_card`)
+
+Order: (a) the source's og:image only if its domain is listed in `image_ok_domains` (default none), credit
+`Photo: <Publisher>`; (b) Wikimedia Commons search (PD, CC0, CC BY, CC BY-SA only), credit
+`Photo: <Author>, <License>, via Wikimedia Commons` with the file page link; (c) a branded 1200x630 title card
+(no credit). Credits are rendered once, in the Sources footer. No AI images, no hotlinking, `featuredImage` is never
+sent. The file is uploaded via `POST /media/upload` + presigned PUT; the article gets `imageKey = media/u/<uuid>`
+(same mapping as the Angular `rawKeyToMediaKey`) only after `<media_cdn>/media/u/<uuid>/thumb.webp` is live (polled
+every 5 s for up to 90 s). If not, the article is posted without an image and recorded as `image_pending` in
+`runs/<id>/summary.json` (which also lists target, posted ids/slugs/status, image source per article, cost).
 
 ### Scheduling on Windows (Task Scheduler)
 
