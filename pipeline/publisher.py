@@ -663,10 +663,19 @@ def publish_all(ctx, api=None, env=None) -> Dict[str, Any]:
             results.append({"topic": topic["topic"], "result": "already_posted", "slug": slug})
             continue
         mark_posted(state_path, ext, slug, status)
+        api_back = created.get("tags") if isinstance(created, dict) else None
+        tag_drift = None
+        if isinstance(api_back, list):   # the API stores/returns its own tag rows: record any difference for triage
+            sent, got = {tag_key(t) for t in payload["tags"]}, {tag_key(str(t)) for t in api_back}
+            tag_drift = {"sent": payload["tags"], "api": [str(t) for t in api_back],
+                         "missing": sorted(sent - got), "extra": sorted(got - sent)} if sent != got or len(api_back) != len(payload["tags"]) else None
+            if tag_drift:
+                log.warning("API tags differ from the tags sent for %s: missing %s extra %s", slug, tag_drift["missing"], tag_drift["extra"])
         freshness.record_history(ctx, article, ext, slug, created.get("id"), False)
         posted += 1
         by_cat[cat] = by_cat.get(cat, 0) + 1
-        results.append({"topic": topic["topic"], "result": "posted", "slug": slug, "id": created.get("id"), **meta})
+        results.append({"topic": topic["topic"], "result": "posted", "slug": slug, "id": created.get("id"), **meta,
+                        **({"tag_drift": tag_drift} if tag_drift else {})})
     out = {"results": results, "gate_refusals": refusals}
     ctx.write("publish", out)
     return out

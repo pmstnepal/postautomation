@@ -158,11 +158,11 @@ def test_owner_reasons_say_what_to_check():
 def test_review_article_sets_bucket_end_to_end(offline):
     cfg_ = cfgmod.load_config(None, {})
     cfg_["review"]["min_age_minutes"] = 0
-    env, api = tr.make_env(cfg_, offline, [tr.bot_article("p1", slug="pol-p1", createdAt=_now_minus(3))],
+    env, api = tr.make_env(cfg_, offline, [tr.bot_article("p1", slug="pol-p1", createdAt=tr.ago(3))],
                            tr.bot_llm(*tr.ALL_OK, topic="politics"), enforce=True)
     r = rv.review_article(env, "p1")
     assert r["bucket"] == "awaiting_owner" and "sensitive topic" in r["owner_reason"].lower() and not api.ops("PATCH")
-    env2, api2 = tr.make_env(cfg_, offline, [tr.bot_article("c1", slug="ok-c1", createdAt=_now_minus(3))],
+    env2, api2 = tr.make_env(cfg_, offline, [tr.bot_article("c1", slug="ok-c1", createdAt=tr.ago(3))],
                              tr.bot_llm("supported", "supported_other_source", "supported", "contradicted"), enforce=True)
     r2 = rv.review_article(env2, "c1")
     assert r2["bucket"] == "not_recommended" and "contradicted" in r2["owner_reason"] and not api2.ops("PATCH")
@@ -173,7 +173,7 @@ def test_review_article_sets_bucket_end_to_end(offline):
 def test_awaiting_owner_file_is_written_and_pruned(offline):
     cfg_ = cfgmod.load_config(None, {})
     cfg_["review"]["min_age_minutes"] = 0
-    a1 = tr.bot_article("a1", slug="pol-a1", createdAt=_now_minus(3))
+    a1 = tr.bot_article("a1", slug="pol-a1", createdAt=tr.ago(3))
     env, api = tr.make_env(cfg_, offline, [a1], tr.bot_llm(*tr.ALL_OK, topic="politics"), enforce=True)
     rv.run_review(env, ["a1"], 48, 5, "local", offline / "runs" / "review_r1", True)
     data = json.loads((offline / "runs" / "awaiting_owner.json").read_text())
@@ -181,7 +181,7 @@ def test_awaiting_owner_file_is_written_and_pruned(offline):
     assert data[0]["slug"] == "pol-a1" and data[0]["review_run_id"] == "t1" and data[0]["title"]
     # next review run: a1 was approved on the site meanwhile -> pruned; a new clean post is published and not listed
     a1p = dict(a1, status="published")
-    b1 = tr.bot_article("b1", slug="ok-b1", createdAt=_now_minus(3))
+    b1 = tr.bot_article("b1", slug="ok-b1", createdAt=tr.ago(3))
     env2, api2 = tr.make_env(cfg_, offline, [a1p, b1], tr.bot_llm(*tr.ALL_OK), enforce=True)
     rv.run_review(env2, ["b1"], 48, 5, "local", offline / "runs" / "review_r2", True)
     assert json.loads((offline / "runs" / "awaiting_owner.json").read_text()) == []
@@ -190,10 +190,10 @@ def test_awaiting_owner_file_is_written_and_pruned(offline):
 def test_still_pending_items_stay_and_not_recommended_is_listed(offline):
     cfg_ = cfgmod.load_config(None, {})
     cfg_["review"]["min_age_minutes"] = 0
-    a1 = tr.bot_article("a1", slug="pol-a1", createdAt=_now_minus(3))
+    a1 = tr.bot_article("a1", slug="pol-a1", createdAt=tr.ago(3))
     env, _ = tr.make_env(cfg_, offline, [a1], tr.bot_llm(*tr.ALL_OK, topic="politics"), enforce=True)
     rv.run_review(env, ["a1"], 48, 5, "local", offline / "runs" / "review_r1", True)
-    c1 = tr.bot_article("c1", slug="bad-c1", createdAt=_now_minus(3))
+    c1 = tr.bot_article("c1", slug="bad-c1", createdAt=tr.ago(3))
     env2, _ = tr.make_env(cfg_, offline, [a1, c1], tr.bot_llm("supported", "supported", "supported", "contradicted"), enforce=True)
     rv.run_review(env2, ["c1"], 48, 5, "local", offline / "runs" / "review_r2", True)
     data = {d["id"]: d["bucket"] for d in json.loads((offline / "runs" / "awaiting_owner.json").read_text())}
@@ -285,3 +285,71 @@ def test_missing_or_non_numeric_category_fit_is_excluded(fit):
     excluded = []
     assert trend_scout.score_candidates(L(), cfg(), [{"source": "s", "text": "x"}], excluded) == []
     assert excluded and excluded[0]["category_fit"] == 0.0
+
+
+# ---- API tag round trip (live run 20261207T125615Z: "1 tag(s) dropped by cleaning") --------------------------------------------------
+
+TAGS_SENT = ["Nepal floods", "Kathmandu", "Gokarna", "Rasuwa", "Bhotekoshi", "Pashupati", "Nepali diaspora"]
+
+
+def test_api_duplicate_stored_tag_is_not_an_seo_failure_but_is_recorded(offline):
+    cfg_ = cfgmod.load_config(None, {})
+    cfg_["review"]["min_age_minutes"] = 0
+    # the API returns the STORED rows: two legacy rows for the same name come back as "Nepal floods" and "nepal  FLOODS"
+    api_tags = TAGS_SENT + ["nepal  FLOODS"]
+    art = tr.bot_article("t1", slug="tags-t1", createdAt=tr.ago(3), tags=api_tags)
+    env, api = tr.make_env(cfg_, offline, [art], tr.bot_llm(*tr.ALL_OK), enforce=True)
+    r = rv.review_article(env, "t1")
+    seo = [g for g in r["gates"] if g["name"] == "seo"][0]
+    assert seo["ok"], seo["detail"]
+    assert r["tags_raw"] == api_tags and r["tags_clean"] == TAGS_SENT and "duplicate/unsafe" in r["tags_note"]
+    assert r["decision"] in ("publish", "fix_then_publish")
+
+
+def test_too_few_usable_api_tags_still_fail_and_objects_are_accepted(offline):
+    cfg_ = cfgmod.load_config(None, {})
+    few = tr.bot_article("t2", slug="few-t2", createdAt=tr.ago(3), tags=["Nepal", "nepal", "NEPAL", "Kathmandu", "Dallas"])
+    env, _ = tr.make_env(cfg_, offline, [few], tr.bot_llm(*tr.ALL_OK), enforce=False)
+    assert "need 5-8 tags" in [g for g in rv.deterministic_gates(env, few, "bot") if g["name"] == "seo"][0]["detail"]
+    objs = dict(few, tags=[{"id": i, "name": n} for i, n in enumerate(TAGS_SENT)])
+    assert rv.seo_payload(objs)["tags"] == TAGS_SENT and rv.api_tags(objs) == TAGS_SENT
+
+
+def test_seo_fix_cleans_model_tag_candidates_instead_of_refusing(offline):
+    cfg_ = cfgmod.load_config(None, {})
+    art = tr.bot_article("t3", slug="fix-t3", createdAt=tr.ago(3), seoTitle="x" * 90, tags=["a1", "b2", "c3", "d4", "e5"])
+    fix = dict(tr.GOOD_SEO_FIX, seo_title="Kathmandu quake news", focus_keyword="Kathmandu quake",
+               seo_description=tr.GOOD_SEO["description"],
+               tags=["Kathmandu", "kathmandu", "Nepal earthquake", "rescue teams", "Kathmandu Valley", "Nepal government"])
+    env, _ = tr.make_env(cfg_, offline, [art], tr.FakeLLM(review_seo_fix=fix), enforce=False)
+    out, notes = rv.propose_seo_fix(env, art, "bot", "seo: seoTitle must be 1-60 chars (got 90)")
+    assert out and out["fields"]["tags"] == ["Kathmandu", "Nepal earthquake", "rescue teams", "Kathmandu Valley", "Nepal government"]
+    short = dict(fix, tags=["Kathmandu", "kathmandu", "Nepal", "nepal"])      # only 2 usable: never padded
+    env2, _ = tr.make_env(cfg_, offline, [art], tr.FakeLLM(review_seo_fix=short), enforce=False)
+    out2, notes2 = rv.propose_seo_fix(env2, art, "bot", "seo: x")
+    assert out2 is None and "need 5-8 tags" in " ".join(notes2)
+
+
+def test_publisher_records_tag_drift_between_sent_and_stored(tmp_path, monkeypatch):
+    from pipeline import publisher
+    from tests.test_pipeline import SOURCES
+    from tests.seo_fixture import GOOD_SEO
+    c = cfgmod.load_config(None, {"dry_run": False}, env={})
+    ctx = RunContext("tg", c, tmp_path, dry_run=False)
+    srcs = [dict(SOURCES[0], text="Hello World. Kathmandu quake."), SOURCES[1]]
+    art = {"topic": {"topic": "T", "category": "news", "sources": srcs},
+           "draft": {"title": "Hello World", "excerpt": "Kathmandu quake", "html": "<p>Kathmandu quake.</p>", "problems": [],
+                     "seo": dict(GOOD_SEO), "tags": list(GOOD_SEO["keywords"])},
+           "verification": {"quality_score": 99, "claims_verified": True, "flags": []}}
+    ctx.write("write", {"articles": [art]})
+    ctx.write("freshness", {"decisions": {"T": {"verdict": "NEW"}}})
+    ctx.write("media", {"items": []})
+    stored = list(GOOD_SEO["keywords"][:4]) + ["kathmandu"]           # one sent tag came back as a different legacy row
+
+    class Api:
+        def get_article_by_slug_quiet(self, slug):
+            return None
+    monkeypatch.setattr(publisher, "post_article", lambda api, payload: {"id": 7, "tags": stored})
+    out = publisher.publish_all(ctx, Api(), env={})
+    r = out["results"][0]
+    assert r["result"] == "posted" and r["tag_drift"]["missing"] and r["tag_drift"]["api"] == stored

@@ -218,10 +218,23 @@ def full_text(art: Dict[str, Any]) -> str:
     return f"{art.get('title') or ''}\n{art.get('excerpt') or ''}\n{plain_body(art.get('content') or '')}"
 
 
+def api_tags(art: Dict[str, Any]) -> List[str]:
+    """Tag names exactly as the API returned them (strings; objects with a name are accepted too). The API returns the
+    STORED tag rows (legacy WordPress rows keep their own spelling), so the list may differ from what we sent."""
+    out = []
+    for t in art.get("tags") or []:
+        if isinstance(t, dict):
+            t = t.get("name") or t.get("label")
+        out.append(t)
+    return out
+
+
 def seo_payload(art: Dict[str, Any], **over) -> Dict[str, Any]:
+    """SEO view of an API article. Tags are compared in API form: cleaned and de-duplicated by the same key the API uses
+    (a duplicate/unsafe stored tag is not the post's SEO defect; fewer than 5 usable tags still fails)."""
     p = {"title": art.get("title") or "", "excerpt": art.get("excerpt") or "", "content": art.get("content") or "",
          "seoTitle": art.get("seoTitle") or "", "seoDescription": art.get("seoDescription") or "",
-         "seoFocusKeyword": art.get("seoFocusKeyword") or "", "tags": list(art.get("tags") or [])}
+         "seoFocusKeyword": art.get("seoFocusKeyword") or "", "tags": publisher.clean_tags(api_tags(art))}
     p.update(over)
     return p
 
@@ -927,7 +940,7 @@ def propose_seo_fix(env: ReviewEnv, art: Dict[str, Any], kind: str, reason: str)
                 f"Failing rule: {cur_reason}\n"
                 f"Headline may be adjusted: {'YES (only the minimum needed for the focus keyword rule)' if allow_headline else 'NO (headline must stay identical; return \"\")'}\n"
                 f"Current seo_title={art.get('seoTitle')!r} seo_description={art.get('seoDescription')!r} "
-                f"focus_keyword={art.get('seoFocusKeyword')!r} tags={list(art.get('tags') or [])!r}\n\n"
+                f"focus_keyword={art.get('seoFocusKeyword')!r} tags={publisher.clean_tags(api_tags(art))!r}\n\n"
                 + tagged(tag, "article", f"headline: {art.get('title')}\nexcerpt: {art.get('excerpt')}\n"
                          f"first paragraph: {first_p}\nbody:\n{plain_body(art.get('content') or '')[:2500]}"))
         res = env.call("seo_fix", user, "review_seo_fix", SEO_FIX_SCHEMA, f"review-seo:{art['id']}:{attempt}")
@@ -941,9 +954,11 @@ def propose_seo_fix(env: ReviewEnv, art: Dict[str, Any], kind: str, reason: str)
         tags = publisher.clean_tags(res.get("tags") or [])
         cand = {"seoTitle": norm_ws(res.get("seo_title"))[:70], "seoDescription": publisher.norm_text(res.get("seo_description")),
                 "seoFocusKeyword": publisher.norm_text(res.get("focus_keyword")), "tags": tags}
-        why = publisher.seo_check(seo_payload(art, title=title, **cand), raw_tags=res.get("tags") or [])
+        # the model's candidate list is cleaned and de-duplicated here first; it is never padded or truncated, so
+        # fewer than 5 (or more than 8) usable tags still fail the contract below
+        why = publisher.seo_check(seo_payload(art, title=title, **cand), raw_tags=tags)
         if why is None:
-            fields = {k: v for k, v in cand.items() if v != (art.get(k) if k != "tags" else list(art.get("tags") or []))}
+            fields = {k: v for k, v in cand.items() if v != (art.get(k) if k != "tags" else publisher.clean_tags(api_tags(art)))}
             fix = {"fields": fields, "reason": norm_ws(res.get("reason"))[:300] or reason}
             if title != (art.get("title") or ""):
                 fix["title"] = title
@@ -1377,6 +1392,12 @@ def _review_article_core(env: ReviewEnv, art_id: str) -> Dict[str, Any]:
     except (ArticleApiError, requests.RequestException) as e:
         rep.update(decision="hold", decision_reason=f"could not fetch article ({getattr(e, 'status_code', type(e).__name__)})", record=False)
         return rep
+    raw_tags = api_tags(art)
+    rep["tags_raw"] = [t if isinstance(t, str) else repr(t)[:80] for t in raw_tags]   # as the API returned them (no secrets)
+    rep["tags_clean"] = publisher.clean_tags(raw_tags)
+    if len(rep["tags_clean"]) != len(raw_tags):
+        rep["tags_note"] = (f"API returned {len(raw_tags)} tag(s), {len(raw_tags) - len(rep['tags_clean'])} duplicate/unsafe "
+                            f"after cleaning; compared in API form")
     rep.update(title=art.get("title"), slug=art.get("slug"), category=art.get("category"), author=art.get("authorName"),
                author_id=art.get("authorId"), created_at=art.get("createdAt"), review_hash_seen=art.get("reviewHash"))
     prev = env.hist["reviewed"].get(str(art_id)) or {}
