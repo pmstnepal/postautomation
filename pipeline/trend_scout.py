@@ -8,7 +8,7 @@ from urllib.parse import quote_plus
 import requests
 
 from .config import category_limits
-from .common import escape_text, fetch_feed, prompt_tag, redact_url, safe_float
+from .common import GNEWS, GoogleNewsBudget, escape_text, fetch_feed, gnews_get, prompt_tag, redact_url, safe_float
 from .llm import load_prompt
 
 log = logging.getLogger(__name__)
@@ -80,7 +80,7 @@ def hl_for(gl: str, lang: str) -> str:
 
 def google_news_rss(query: str, hours: int, edition: str = "US:en") -> List[Dict[str, Any]]:
     gl, lang = edition_params(edition)
-    feed = fetch_feed(google_news_rss_url(query, hours, hl_for(gl, lang), gl, f"{gl}:{lang}"))
+    feed = gnews_get(fetch_feed, google_news_rss_url(query, hours, hl_for(gl, lang), gl, f"{gl}:{lang}"))
     return [{"source": "google_news", "text": e.get("title", ""), "url": e.get("link", ""),
              "published": e.get("published", "")} for e in feed.entries[:10]]
 
@@ -245,18 +245,26 @@ def collect_candidates(cfg: Dict[str, Any], youtube_api_key: Optional[str] = Non
     news: List[Dict[str, Any]] = []
     cat_news: Dict[str, List[Dict[str, Any]]] = {}
     seen_news: set = set()
-    queries = [(kw, None) for kw in include[:6]]
+    queries: List[tuple] = []
     limits = category_limits(cfg)
-    if limits:   # per-category terms ONLY for the categories requested in this run, bounded per category
+    have: set = set()
+    if limits:   # per-category terms ONLY for the categories requested in this run, bounded per category, FIRST
         per = max(0, int(cfg.get("max_queries_per_category", 8)))
-        have = {k.lower() for k in include[:6]}
         for cat in limits:
             for term in ((cfg.get("category_search_terms") or {}).get(cat) or [])[:per]:
                 if term.lower() not in have:
                     have.add(term.lower())
                     queries.append((term, cat))
-    for kw, cat in queries:
-        for ed in (cfg.get("google_news_editions") or ["US:en"]):
+    for kw in include[:6]:   # then the shared keywords
+        if kw.lower() not in have:
+            have.add(kw.lower())
+            queries.append((kw, None))
+    editions = list(cfg.get("google_news_editions") or ["US:en"])
+    budget_hit = False
+    for ed, (kw, cat) in [(ed, q) for ed in editions for q in queries]:
+        if budget_hit:
+            break
+        if True:
             try:
                 got = google_news_rss(kw, int(cfg["recency_hours"]), ed)
                 fresh = [g for g in got if g["text"].strip().lower() not in seen_news]
@@ -268,6 +276,9 @@ def collect_candidates(cfg: Dict[str, Any], youtube_api_key: Optional[str] = Non
                     cat_news.setdefault(cat, []).extend(fresh)
                 else:
                     news += fresh
+            except GoogleNewsBudget as e:   # the polite request budget is used up: rely on discovery for the rest
+                budget_hit = True
+                counts["google_news_budget_exhausted"] = str(e)
             except Exception as e:
                 fail(f"News RSS {kw!r} {ed}", e)
 
@@ -285,6 +296,14 @@ def collect_candidates(cfg: Dict[str, Any], youtube_api_key: Optional[str] = Non
                 msg = f"{type(e).__name__}: {redact_url(str(e))}"[:200]
                 log.warning("discovery feed %s failed: %s", f.get("url"), msg)
                 feed_errors.append({"feed": f.get("url"), "error": msg})
+        try:   # items whose own link is already on the allowlist first: that link seeds source #1 in gather
+            from .source_gatherer import build_allowlist, tier_for
+            allow = build_allowlist(cfg)
+            for it in disc_items:
+                it["trusted_link"] = tier_for(it["url"], allow, int(cfg["max_trust_tier"])) is not None
+            disc_items.sort(key=lambda it: not it.get("trusted_link"))
+        except Exception as e:
+            log.info("discovery trust tagging skipped: %s", e)
         if discovery is not None:
             discovery.update(feeds=len(feeds), items=len(disc_items), feed_errors=feed_errors)
 
@@ -313,7 +332,10 @@ def collect_candidates(cfg: Dict[str, Any], youtube_api_key: Optional[str] = Non
     if not (yt.get("enabled") and youtube_api_key):
         counts["youtube"] = {"skipped": "disabled" if not yt.get("enabled") else "no_api_key"}
     cap = max(1, int(cfg["max_candidates"]) // 3)
-    merged = interleave([trends[:cap], news[:cap], *[v[:cap] for v in cat_news.values()], disc_items[:cap], yt_cands[:cap]])
+    disc_cap = max(cap, int(cfg["max_candidates"]) // 2)
+    d = disc_items[:disc_cap]
+    # discovery gets two slots per round (Nepali sites are Nepal by source and are what the owner's readers talk about)
+    merged = interleave([trends[:cap], news[:cap], *[v[:cap] for v in cat_news.values()], d[0::2], d[1::2], yt_cands[:cap]])
     seen, out = set(), []
     for c in merged:
         t = c["text"].strip()
@@ -327,6 +349,24 @@ def collect_candidates(cfg: Dict[str, Any], youtube_api_key: Optional[str] = Non
     return out[: int(cfg["max_candidates"])]
 
 
+FOREIGN_SCREEN = re.compile(r"\b(tamil|telugu|kannada|malayalam|bollywood|hollywood|kollywood|tollywood|sandalwood|mollywood)\b", re.I)
+
+
+def nepal_relevance(t: Dict[str, Any], cfg: Dict[str, Any]):
+    """-> (ok, reason). A topic must be about Nepal / Nepali people / Nepali works: a Nepal marker in the topic, search query,
+    focus keyword or tags (config `nepal_relevance_terms`); a topic found on a Nepali discovery site is Nepal by source. A
+    foreign-industry headline (Tamil, Bollywood...) needs the marker IN THE HEADLINE itself."""
+    terms = [x.lower() for x in (cfg.get("nepal_relevance_terms") or [])]
+    head = str(t.get("topic", "")).lower()
+    body = " ".join([head, str(t.get("search_query", "")), str(t.get("focus_keyword", "")), " ".join(map(str, t.get("tags") or []))]).lower()
+    in_head = any(x in head for x in terms)
+    if FOREIGN_SCREEN.search(head) and not in_head:
+        return False, "foreign film/news industry item without a Nepali angle in the headline"
+    if t.get("discovered_via") or any(x in body for x in terms):
+        return True, ""
+    return False, "not about Nepal, Nepali people or Nepali works"
+
+
 def score_candidates(llm, cfg: Dict[str, Any], candidates: List[Dict[str, Any]],
                      excluded: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
     tag = prompt_tag()
@@ -335,7 +375,7 @@ def score_candidates(llm, cfg: Dict[str, Any], candidates: List[Dict[str, Any]],
         extra = f" [video_id={escape_text(c['video_id'])}]" if c.get("video_id") else ""
         traffic = f" traffic={escape_text(c['traffic'])}" if c.get("traffic") else ""
         hint = f" [hint={escape_text(c['category_hint'])}]" if c.get("category_hint") else ""
-        lang = " [lang=ne]" if c.get("lang") == "ne" else ""
+        lang = (" [lang=ne]" if c.get("lang") == "ne" else "") + (" [link already trusted]" if c.get("trusted_link") else "")
         ftags = f" [tags: {escape_text(', '.join(c['feed_tags']))}]" if c.get("feed_tags") else ""
         lines.append(f"{i}. ({escape_text(c['source'])}){traffic}{extra}{hint}{lang}{ftags} {escape_text(c['text'])}")
     limits = category_limits(cfg)
@@ -348,7 +388,11 @@ def score_candidates(llm, cfg: Dict[str, Any], candidates: List[Dict[str, Any]],
         f"Return at most {want} topics, best first.\n"
         f"Items from discovery sources (source starts with 'discovery:') only tell you what is happening; items marked "
         f"[lang=ne] are Nepali: write topic, search_query and focus_keyword in ENGLISH. Give source_indexes = the numbers of "
-        f"the candidate lines that mention the topic. [hint=...] is a weak category hint; category_fit decides.\n"
+        f"the candidate lines that mention the topic. [hint=...] is a weak category hint; category_fit decides. Prefer topics "
+        f"that have a [link already trusted] item.\n"
+        f"RELEVANCE (strict): every topic must be about Nepal, Nepali people (including the diaspora) or Nepali works. Reject "
+        f"Indian/Tamil/Telugu/Bollywood/Hollywood items unless a Nepali person or work is central ('Kollywood' alone is Tamil "
+        f"cinema). Put 'Nepal' or 'Nepali' in the topic and search_query when it is true.\n"
         + (("Aim for this many topics per category (best first within each): "
             + ", ".join(f"{c}: {n * REPLACEMENT_FACTOR}" for c, n in limits.items()) + ".\n") if limits else "") +
         f"For every topic give category_fit (0-1): how well it truly belongs in that category (a fact-check, a general "
@@ -374,10 +418,6 @@ def score_candidates(llm, cfg: Dict[str, Any], candidates: List[Dict[str, Any]],
             if excluded is not None:
                 excluded.append({"topic": t["topic"], "category": t["category"], "category_fit": fit, "min_fit": min_fit})
             continue
-        if limits:   # keep up to 3N per selected category (replacements for gather/freshness drop-outs)
-            if n_cat.get(t["category"], 0) >= limits.get(t["category"], 0) * REPLACEMENT_FACTOR:
-                continue
-            n_cat[t["category"]] = n_cat.get(t["category"], 0) + 1
         t = {k: t[k] for k in SCOUT_KEYS if k in t}   # whitelist: a model-returned "brief"/"sources"/... key never survives
         t["score"] = safe_float(t.get("score"))
         t.setdefault("focus_keyword", t["topic"])
@@ -391,6 +431,15 @@ def score_candidates(llm, cfg: Dict[str, Any], candidates: List[Dict[str, Any]],
         mine = [candidates[i] for i in idx if candidates[i].get("discovery_host")]
         t["discovered_via"] = sorted({c["discovery_host"] for c in mine})   # a signal, never a source
         t["discovery_links"] = list(dict.fromkeys(c["url"] for c in mine))[:3]
+        ok, why = nepal_relevance(t, cfg)
+        if not ok:   # deterministic check behind the prompt rule (a discovery item is Nepal by source)
+            if excluded is not None:
+                excluded.append({"topic": t["topic"], "category": t["category"], "reason": why})
+            continue
+        if limits:   # keep up to 3N per selected category (replacements for gather/freshness drop-outs)
+            if n_cat.get(t["category"], 0) >= limits.get(t["category"], 0) * REPLACEMENT_FACTOR:
+                continue
+            n_cat[t["category"]] = n_cat.get(t["category"], 0) + 1
         topics.append(t)
     return topics[:want]
 
@@ -399,6 +448,8 @@ def run(ctx, youtube_api_key: Optional[str] = None) -> Dict[str, Any]:
     errors: List[str] = []
     counts: Dict[str, Any] = {}
     discovery: Dict[str, Any] = {}
+    GNEWS.configure(ctx.cfg)
+    GNEWS.begin("scout", int(ctx.cfg.get("google_news_max_queries", 16)))
     cands = collect_candidates(ctx.cfg, youtube_api_key, errors, counts, discovery)
     if not cands:
         out = {"candidates": [], "topics": []}
@@ -407,6 +458,7 @@ def run(ctx, youtube_api_key: Optional[str] = None) -> Dict[str, Any]:
         out = {"candidates": cands, "topics": score_candidates(ctx.llm, ctx.cfg, cands, excluded),
                "excluded_low_fit": excluded}
     out["discovery"] = discovery
+    out["google_news"] = GNEWS.snapshot("scout")
     out["fetch_errors"] = errors
     out["candidate_counts"] = counts
     ctx.write("scout", out)

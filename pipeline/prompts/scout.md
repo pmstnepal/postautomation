@@ -7,6 +7,8 @@ best topics. Rules:
 - Drop anything matching exclude keywords, celebrity gossip with no sourced facts, medical/legal advice
   stories, or topics that cannot be reported from reputable news sources.
 - `search_query` must be a concise news search query (3-8 words) likely to find reputable articles.
+- Relevance: only topics about Nepal, Nepali people (incl. the diaspora) or Nepali works. "Kollywood" alone is Tamil cinema:
+  reject Indian/Tamil/Telugu/Bollywood/Hollywood items unless a Nepali person or work is central.
 - `category` must be one of the allowed categories exactly. `category_fit` (0-1) is your honest confidence that the
   topic really belongs in it; fact-checks, viral-claim debunks, general news and politics are NOT entertainment. A low fit
   is better than forcing a topic into a category.

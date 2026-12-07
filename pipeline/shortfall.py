@@ -3,9 +3,13 @@
 from typing import Any, Dict, List, Optional
 
 
-def explain_gather(entry: Dict[str, Any]) -> str:
+def explain_gather(entry: Dict[str, Any], gnews: Optional[Dict[str, Any]] = None) -> str:
     d = entry.get("detail") or {}
     parts: List[str] = []
+    reason = str(entry.get("reason", ""))
+    if "429" in reason or "Too Many" in reason or "request budget" in reason:
+        return "rate-limited by Google News" + (" (request budget used up)" if "budget" in reason else " (HTTP 429)") + \
+            ": the source search could not run for this topic"
     usable = d.get("usable") or []
     if usable:
         parts.append(f"only {len(usable)} trusted source{'s' if len(usable) != 1 else ''} ({', '.join(usable)})")
@@ -23,6 +27,8 @@ def explain_gather(entry: Dict[str, Any]) -> str:
             parts.append(f"{dom}: {err}")
     if not usable and d.get("not_allowlisted"):
         parts.append(f"{d['not_allowlisted']} other link(s) came from sites that are not on the trusted list")
+    if gnews and gnews.get("rate_limited"):
+        parts.append(f"Google News rate-limited the search ({gnews['rate_limited']} refusal(s)) so fewer sources were found")
     tu = d.get("topup") or {}
     if tu.get("attempted"):
         parts.append("an extra search of trusted sites added " + (f"{tu.get('added')} source(s)" if tu.get("added") else "nothing"))
@@ -48,12 +54,17 @@ def build(requested: Optional[Dict[str, Any]], scout: Dict[str, Any], gather: Di
         scouted = [t for t in scout.get("topics", []) if t.get("category") == c]
         if want and len(scouted) < want:
             add(None, "scout", f"the scout found only {len(scouted)} usable topic(s) for {c} (wanted {want})")
+        gn = scout.get("google_news") or {}
+        if want and len(scouted) < want and (gn.get("rate_limited") or gn.get("over_cap_skipped")):
+            add(None, "scout", f"Google News rate-limited the scouting search ({gn.get('rate_limited', 0)} refusal(s), "
+                f"{gn.get('over_cap_skipped', 0)} request(s) skipped for the budget); discovery feeds carried the rest")
         for x in scout.get("excluded_low_fit", []):
             if x.get("category") == c:
-                add(x["topic"], "scout", f"category fit {x['category_fit']:.2f} is below {x['min_fit']}: not forced into {c}")
+                add(x["topic"], "scout", x["reason"] if x.get("reason") else
+                    f"category fit {x['category_fit']:.2f} is below {x['min_fit']}: not forced into {c}")
         for d in gather.get("dropped", []):
             if cat_of.get(d.get("topic")) == c:
-                add(d["topic"], "gather", explain_gather(d), d.get("reason", ""))
+                add(d["topic"], "gather", explain_gather(d, gather.get("google_news")), d.get("reason", ""))
         for s in fresh.get("skipped", []):
             if cat_of.get(s.get("topic")) == c:
                 add(s["topic"], "freshness", f"already covered ({s.get('prior_slug') or 'earlier article'}): {s.get('reason', '')}")

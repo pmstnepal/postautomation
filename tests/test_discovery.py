@@ -131,7 +131,7 @@ def test_category_terms_only_for_requested_categories_and_capped(monkeypatch):
     capped = _queries(monkeypatch, cfg(category_counts={"entertainment": 1}, categories=["entertainment"],
                                        max_queries_per_category=2, **base))
     ent = [q for q in capped if q in cfgmod.load_config(None, {})["category_search_terms"]["entertainment"]]
-    assert ent == ["Kollywood", "Nepali movie"]
+    assert ent == ["Nepali Kollywood", "Nepali movie"]
     both = _queries(monkeypatch, cfg(category_counts={"entertainment": 1, "sports": 1}, categories=["entertainment", "sports"], **base))
     assert len([q for q in both if q in cfgmod.load_config(None, {})["category_search_terms"]["entertainment"]]) <= 8
     assert len(both) == len(set(q.lower() for q in both))                        # deduped

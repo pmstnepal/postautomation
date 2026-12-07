@@ -185,6 +185,7 @@ def write_summary(ctx, llm, exit_code: int, target: Optional[str] = None, flow_r
     (ctx.run_dir / "summary.json").write_text(json.dumps(doc, indent=2, ensure_ascii=False), encoding="utf-8")
     doc["fetch_retries"] = gather.get("fetch_retries")
     doc["discovery"] = scout.get("discovery")
+    doc["google_news"] = {"scout": scout.get("google_news"), "gather": gather.get("google_news")}
     doc["discovered_via"] = {t["topic"]: t.get("discovered_via") for t in scout.get("topics", []) if t.get("discovered_via")}
     if review_block is not None:
         doc["review"] = review_block

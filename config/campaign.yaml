@@ -113,9 +113,18 @@ discovery_feeds:
 # extra Google News search terms, used ONLY for categories requested in that run (alongside include_keywords)
 max_queries_per_category: 8
 category_search_terms:
-  entertainment: [Kollywood, Nepali movie, Nepali song, Nepali singer, Nepali actor, Nepali actress, Nepali music video, Nepali web series, Nepal box office, Nepali concert USA]
+  # NOTE: bare "Kollywood" is also the TAMIL film industry (it returned only Tamil stories on 2026-12-07): always "Nepali Kollywood".
+  entertainment: [Nepali Kollywood, Nepali movie, Nepali song, Nepali singer, Nepali actor, Nepali actress, Nepali music video, Nepali web series, Nepal box office, Nepali concert USA]
   sports: [Nepal cricket, Nepal national cricket team, Nepal football, ANFA, Nepal Premier League, Nepali athlete, Nepal volleyball]
   nepal-news: [Nepal, Kathmandu, Nepali community US, Nepal government, Nepal TPS]
+# Google News politeness (one shared limiter for scout + gather): min seconds between requests, one back-off retry on HTTP 429
+# (Retry-After respected up to the cap), and a request budget per phase. When it is used up the run leans on discovery feeds.
+google_news_min_interval_s: 1.5
+google_news_retry_after_cap_s: 10
+google_news_max_queries: 16
+google_news_max_gather_queries: 40
+# a topic must be about Nepal / Nepali people / Nepali works (marker in topic, query, keyword or tags; discovery items are Nepal by source)
+nepal_relevance_terms: [nepal, nepali, nepalese, kathmandu, pokhara, lalitpur, bhaktapur, biratnagar, himalaya, everest, sherpa, gurkha, dashain, tihar, nrn, anfa, kollywood nepal, "nepal-us"]
 category_counts: null          # set by --counts / --categories+--per-category: {category: posts wanted}; scout/gather/publish cap each category
 per_category: null             # set by --per-category: the scout/gatherer aim for N topics per selected category
 max_candidates: 80

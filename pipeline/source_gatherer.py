@@ -15,7 +15,7 @@ import feedparser
 import requests
 from bs4 import BeautifulSoup
 
-from .common import (allow_key, allow_lookup, fetch_feed, host_of, is_google_news_host, redact_url,
+from .common import (GNEWS, gnews_get, allow_key, allow_lookup, fetch_feed, host_of, is_google_news_host, redact_url,
                      registrable_domain)
 from . import syndication
 from .config import category_limits
@@ -641,7 +641,7 @@ def search_editions(query: str, hours: int, editions: list) -> list:
     for ed in editions:
         gl, lang = edition_params(ed)
         try:
-            entries = fetch_feed(google_news_rss_url(query, hours, hl_for(gl, lang), gl, f"{gl}:{lang}")).entries
+            entries = gnews_get(fetch_feed, google_news_rss_url(query, hours, hl_for(gl, lang), gl, f"{gl}:{lang}")).entries
         except Exception as e:
             last_err = e
             log.warning("news search edition %s failed: %s", ed, redact_url(str(e)))
@@ -666,6 +666,7 @@ def run(ctx) -> Dict[str, Any]:
     candidate_sources: Dict[str, list] = {}
     reset_decoder()
     configure_fetch(cfg)
+    GNEWS.begin("gather", int(cfg.get("google_news_max_gather_queries", 40)))
     limits = category_limits(cfg)
     n_cat: Counter = Counter()
     for t in ctx.read("scout")["topics"]:
@@ -697,6 +698,7 @@ def run(ctx) -> Dict[str, Any]:
     log.info("link resolution: %s", stats)
     out = {"topics": kept, "dropped": dropped, "resolve_stats": stats, "fetch_errors": errors,
            "rejected_domains": dict(rejected.most_common(30)), "fetch_retries": dict(FETCH_RETRIES),
+           "google_news": GNEWS.snapshot("gather"),
            "candidate_sources": candidate_sources, "decoder": DECODER.report(),
            "syndication_groups": {t["topic"]: t.get("syndication_groups", []) for t in kept},
            "syndication": {"topics": len(kept),

@@ -7,6 +7,7 @@ nepal-news:
   terms: [Nepal government, Kathmandu Valley, Nepal Rastra Bank, Nepal earthquake, Nepal election, Nepali community in the US]
   spellings: {Katmandu: Kathmandu, Sher Bahadur Deuba: Sher Bahadur Deuba, KP Sharma Oli: KP Sharma Oli}
 entertainment:
+  # Kollywood alone also means the Tamil film industry: write "Nepali Kollywood" / "Nepali film industry".
   terms: [Nepali movie, Nepali music, Kollywood, Nepali singer, Nepali actor, Nepali actress, Nepali film industry, Nepali music video, Nepali web series, Nepal box office, Nepali concert]
   spellings: {Kollywood: Kollywood}
 sports:

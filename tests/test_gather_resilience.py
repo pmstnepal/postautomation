@@ -185,7 +185,7 @@ class ScoutLLM:
 
 
 def _t(i, cat, score, fit=0.9):
-    return {"topic": f"{cat} {i}", "search_query": "q", "focus_keyword": "k", "tags": [], "category": cat, "category_fit": fit,
+    return {"topic": f"{cat} {i}", "search_query": "Nepal q", "focus_keyword": "k", "tags": [], "category": cat, "category_fit": fit,
             "score": score, "youtube_video_id": None, "reason": "r"}
 
 

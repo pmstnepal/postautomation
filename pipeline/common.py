@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import time
 from pathlib import Path
 from typing import Any, Dict, Iterable, Optional, Tuple
 from urllib.parse import urlparse, urlsplit, urlunsplit, parse_qsl, urlencode
@@ -221,6 +222,79 @@ def fetch_feed(url: str, timeout: int = 20):
     """feedparser over a timed requests fetch. Raises on network/HTTP failure (callers log redact_url(url))."""
     import feedparser
     return feedparser.parse(http_get(url, timeout).content)
+
+
+class GoogleNewsBudget(RuntimeError):
+    """The per-phase Google News request budget is used up."""
+
+
+class GoogleNewsLimiter:
+    """ONE polite client for every Google News request of a run (scout + gather share it): minimum interval between requests,
+    one back-off retry on HTTP 429 (Retry-After respected, capped), a per-phase request budget, and counters for the summary.
+    Defaults are inert (interval 0, no budget) so plain library/test calls are unaffected; the pipeline configures it."""
+
+    def __init__(self):
+        self.min_interval, self.retry_cap, self.retry_default = 0.0, 10.0, 4.0
+        self.sleep, self.clock = time.sleep, time.monotonic
+        self.last, self.max, self.used, self.phase = 0.0, None, 0, "adhoc"
+        self.stats: Dict[str, Dict[str, int]] = {}
+
+    def configure(self, cfg: Dict[str, Any]) -> None:
+        self.min_interval = max(0.0, min(30.0, float(cfg.get("google_news_min_interval_s", 1.5))))
+        self.retry_cap = max(0.0, min(60.0, float(cfg.get("google_news_retry_after_cap_s", 10))))
+        self.stats = {}
+        self.last = 0.0
+
+    def begin(self, phase: str, max_queries: Optional[int]) -> None:
+        self.phase, self.max, self.used = phase, (None if max_queries is None else max(0, int(max_queries))), 0
+        self.stats.setdefault(phase, {"requests": 0, "rate_limited": 0, "retried": 0, "over_cap_skipped": 0})
+
+    def snapshot(self, phase: str) -> Dict[str, int]:
+        return dict(self.stats.get(phase) or {"requests": 0, "rate_limited": 0, "retried": 0, "over_cap_skipped": 0})
+
+    def _st(self) -> Dict[str, int]:
+        return self.stats.setdefault(self.phase, {"requests": 0, "rate_limited": 0, "retried": 0, "over_cap_skipped": 0})
+
+    def _wait(self) -> None:
+        gap = self.min_interval - (self.clock() - self.last)
+        if self.last and gap > 0:
+            self.sleep(gap)
+        self.last = self.clock()
+
+    def get(self, fetch, url: str):
+        import requests
+        st = self._st()
+        if self.max is not None and self.used >= self.max:
+            st["over_cap_skipped"] += 1
+            raise GoogleNewsBudget(f"Google News request budget ({self.max}) used up for this phase")
+        self._wait()
+        self.used += 1
+        st["requests"] += 1
+        try:
+            return fetch(url)
+        except requests.HTTPError as e:
+            if getattr(e.response, "status_code", None) != 429:
+                raise
+            st["rate_limited"] += 1
+            ra = (getattr(e.response, "headers", None) or {}).get("Retry-After", "")
+            wait = min(self.retry_cap, float(ra)) if str(ra).strip().isdigit() else self.retry_default
+            st["retried"] += 1
+            self.sleep(max(0.0, min(wait, self.retry_cap)))
+            self.last = self.clock()
+            st["requests"] += 1
+            try:
+                return fetch(url)
+            except requests.HTTPError as e2:
+                if getattr(e2.response, "status_code", None) == 429:
+                    st["rate_limited"] += 1
+                raise
+
+
+GNEWS = GoogleNewsLimiter()
+
+
+def gnews_get(fetch, url: str):
+    return GNEWS.get(fetch, url)
 
 
 def prompt_tag() -> str:
