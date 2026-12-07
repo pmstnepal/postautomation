@@ -108,6 +108,10 @@ def record_history(ctx, article: Dict[str, Any], ext_id: str, slug: str, article
         "category": topic.get("category"),
         "posted_at": datetime.now(timezone.utc).isoformat(),
         "dry_run": bool(dry_run),
+        # what the verifier knew about this draft (the reviewer cross-checks its sentence removals against it)
+        "claims": claims,
+        "unclaimed": list((article.get("verification") or {}).get("unclaimed") or []),
+        "verification_flags": [str(f) for f in ((article.get("verification") or {}).get("flags") or [])][:20],
     }
     p = history_path(ctx)
     hist = [e for e in load_history(p) if not (e.get("external_id") == ext_id and e.get("dry_run") == entry["dry_run"])]

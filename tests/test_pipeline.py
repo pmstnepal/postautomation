@@ -62,11 +62,12 @@ SOURCES = [
 
 def test_sources_footer():
     f = publisher.sources_footer(SOURCES, "Photo: Reuters", "https://reuters.com/a")
-    assert f.startswith('<section class="pmst-sources"><h3>Sources</h3>')
-    assert publisher.AI_DISCLOSURE in f
-    assert '<ol><li><a href="https://reuters.com/a?x=1&amp;y=2" rel="nofollow noopener">Reuters – Story A</a> (2026-01-02)</li>' in f
-    assert "Story &lt;B&gt;" in f
-    assert "Photo: Reuters – <a" in f and "reuters.com</a></p>" in f and f.endswith("</section>")
+    assert f.startswith('<section class="pmst-sources"><p class="pmst-sources-line"><small>Sources: ')
+    assert "AI" not in f and "Compiled" not in f and "<ol>" not in f and "<h3>" not in f
+    assert '<a href="https://reuters.com/a?x=1&amp;y=2" rel="nofollow noopener">Reuters</a> · ' in f
+    assert "Story" not in f and "2026" not in f                       # publisher names only: no titles, no dates
+    assert " · Photo: Reuters – <a" in f and "reuters.com</a></small></p></section>" in f
+    assert "Photo" not in publisher.sources_footer(SOURCES)
 
 
 def test_sanitizer_strips_scripts_and_foreign_iframes_keeps_youtube():
@@ -82,7 +83,8 @@ def test_sanitizer_strips_scripts_and_foreign_iframes_keeps_youtube():
     assert 'href="https://ok.com"' in out
     # footer survives sanitation
     full = publisher.build_content("<p>Body</p>", SOURCES)
-    assert 'class="pmst-sources"' in full and "<ol>" in full
+    assert 'class="pmst-sources"' in full and 'class="pmst-sources-line"' in full and "<small>" in full
+    assert "pmst-evil" not in publisher.sanitize_html('<section class="pmst-evil"><p class="pmst-x">a</p></section>')
 
 
 def _addr(ip):

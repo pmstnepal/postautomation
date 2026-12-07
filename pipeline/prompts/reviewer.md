@@ -28,9 +28,11 @@ missing attribution of contested claims, undisclosed opinion) in `flags` as shor
 
 ## MODE: human_claims
 
-The article was written by a human community member. Extract its key factual claims (max 8): events, numbers,
-names, dates, places, quotes that a reader would rely on. Mark each `importance`: key (central to the story) or
-minor. Opinion and greeting text is not a claim. Then give `search_query`: 3-8 words of distinctive entities and
+The article was written by a human community member. Extract its key factual claims (max 12): events, numbers,
+names, dates, places, quotes that a reader would rely on. For each claim give `quote`: the sentence (or the
+shortest passage) of the article that makes the claim, copied VERBATIM from the article text. Claims whose quote is
+not found in the article are discarded. Cover every sentence that contains a number, a named person/place/organisation
+or a date. Mark each `importance`: key (central to the story) or minor. Opinion and greeting text is not a claim. Then give `search_query`: 3-8 words of distinctive entities and
 event words that an independent news search would use to find coverage of the SAME event. No quotes, no operators.
 Put suspicious signals (promotional text, unverifiable personal accounts, sensationalism) in `flags`.
 

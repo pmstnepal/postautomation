@@ -107,7 +107,12 @@ review:
   lookback_hours: 48            # only pending posts created within this window (--lookback-hours)
   max_articles: 20              # per run (--max)
   max_publish_per_day: 5        # UTC day, counted from runs/review_history.json
-  min_age_minutes: 0            # articles younger than this are deferred (not recorded as reviewed)
+  min_age_minutes: 0            # bot posts younger than this are deferred (not recorded as reviewed)
+  min_age_minutes_human: 30     # same for real users' posts (they may still be editing)
+  # Bot identity = authorId in this list (the newsdesk bot's user id). Display names are never used.
+  bot_author_ids: ["4f9c1625-58a7-4d4c-9126-8bec6e14c3a8"]
+  human_min_claim_coverage: 0.7 # human posts: share of factual sentences the model's quoted claims must cover
+  advisory_history_max: 500     # advisory entries kept in runs/review_history.json
   site_categories: [nepal-news, entertainment, sports, housing-rental]
   # Never auto-publish these topic classes (article category OR the model's topic_class) or any term below -> hold.
   never_auto_categories: [politics, crime, health, deaths]

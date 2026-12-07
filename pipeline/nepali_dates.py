@@ -49,7 +49,9 @@ def _alt(words) -> str:
     return "|".join(re.escape(w) for w in sorted(set(words), key=len, reverse=True))
 
 
-_BSM = r"(?<![A-Za-z])(?P<bsm>%s)(?![A-Za-z])" % _alt(BS_MONTH_LOOKUP)
+_NONWORD = r"A-Za-zऀ-ॿ"   # Latin letters and the whole Devanagari block (letters, matras, virama)
+_SUFFIX = r"(?=(?:मा|को|का|की|देखि|सम्म|बाट)(?![%s]))" % _NONWORD   # Nepali postpositions glued to a month name
+_BSM = r"(?<![%s])(?P<bsm>%s)(?:(?![%s])|%s)" % (_NONWORD, _alt(BS_MONTH_LOOKUP), _NONWORD, _SUFFIX)
 _ADM = r"(?<![A-Za-z])(?P<adm>%s)\.?(?![A-Za-z])" % _alt(AD_MONTH_LOOKUP)
 _BS_MARK = r"(?<![A-Za-z])(?:B\.?\s?S\.?|V\.?\s?S\.?|Bikram\s+Sambat|वि\.?\s?सं\.?|विक्रम\s+संवत)(?![A-Za-z])"
 _AD_MARK = r"(?<![A-Za-z])(?:A\.?\s?D\.?|C\.?E\.?)(?![A-Za-z])"

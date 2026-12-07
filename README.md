@@ -17,7 +17,7 @@ Every run executes these seven stages, in this order. None can be skipped by con
 `--stage N` (1-7) redoes only stage N and requires valid files for stages 1..N-1, otherwise exit 1 with a message.
 Publish refuses (listed in `summary.json` `gate_refusals` with the reason) any draft lacking: a freshness verdict
 (NEW/FOLLOW_UP), >= `min_sources` syndication groups from allowlisted domains, a passed verifier result, the sources
-footer + AI disclosure, status `pending`, or complete SEO (SEO title <= 60, description 120-160, focus keyword in headline/excerpt and first paragraph, 5-8 tags of 2-50 chars, excerpt; deterministic, produced in `write`, checked in `publish`; canonical terms in `config/keyword_map.yaml`), or correct dates (`date: ...` refusal: wrong BS<->AD pair, BS year used as AD, date not in the sources). `summary.json` `flow` lists `{stage, status, started, ended}` per stage.
+the compact `pmst-sources` line with >= `min_sources` independent allowlisted links (plus the photo credit when the image needs one; an old-style AI-disclosure footer is refused), status `pending`, or complete SEO (SEO title <= 60, description 120-160, focus keyword in headline/excerpt and first paragraph, 5-8 tags of 2-50 chars, excerpt; deterministic, produced in `write`, checked in `publish`; canonical terms in `config/keyword_map.yaml`), or correct dates (`date: ...` refusal: wrong BS<->AD pair, BS year used as AD, date not in the sources). `summary.json` `flow` lists `{stage, status, started, ended}` per stage.
 Trust: `config/campaign.yaml` `source_allowlist` (+ profile overrides) is the only trust source; `config/sources.json`
 is legacy-scraper selectors only.
 
@@ -73,7 +73,7 @@ Env vars `ANTHROPIC_API_KEY` / `YOUTUBE_API_KEY` still override the files for de
 Order: (a) the source's og:image only if its domain is listed in `image_ok_domains` (default none), credit
 `Photo: <Publisher>`; (b) Wikimedia Commons search (PD, CC0, CC BY, CC BY-SA only), credit
 `Photo: <Author>, <License>, via Wikimedia Commons` with the file page link; (c) a branded 1200x630 title card
-(no credit). Credits are rendered once, in the Sources footer. No AI images, no hotlinking, `featuredImage` is never
+(no credit). Credits are rendered once, in the compact sources line (`Sources: <a>Publisher</a> · ... · Photo: ...`; no per-post AI line: transparency is the site Editorial Policy page). No AI images, no hotlinking, `featuredImage` is never
 sent. The file is uploaded via `POST /media/upload` + presigned PUT; the article gets `imageKey = media/u/<uuid>`
 (same mapping as the Angular `rawKeyToMediaKey`) only after `<media_cdn>/media/u/<uuid>/thumb.webp` is live (polled
 every 5 s for up to 90 s). If not, the article is posted without an image and recorded as `image_pending` in
@@ -123,24 +123,23 @@ must be explicit; the default is `local` + advisory. Exit codes 0 ok, 1 input/lo
 - **Scope:** `GET /articles/all?status=pending` created within `--lookback-hours` (`review.lookback_hours`, 48) and never
   reviewed before (`runs/review_history.json`; once reviewed = out forever, even if still pending or edited). `--ids` skips
   the lookback only (still pending, still never reviewed). Advisory runs record separately and never mark reviewed.
-- **Per article:** `GET /articles/id/{id}` (keep `reviewHash`); bot = author `PMST US-Nepal`, else human.
+- **Per article:** `GET /articles/id/{id}` (keep `reviewHash`); bot = `authorId` in `review.bot_author_ids` (display name never used), else human.
   Deterministic gates for both: category in `review.site_categories`, no `exclude_keywords`, SEO contract (same
   `publisher.seo_check`), never-auto topics (politics, crime, health, deaths: `review.never_auto_categories/terms` + the
   model's `topic_class`), dates (above), freshness vs the live site (reuses `pipeline/freshness.py`).
-  Bot: sources footer with >= `min_sources` allowlisted independent sources that still load, AI disclosure, image credit
+  Bot: compact sources line with >= `min_sources` allowlisted independent sources that still load, image credit
   (an imageKey with no credit is accepted only as a branded card, flagged), Haiku re-checks every sentence against the
   re-fetched sources (`supported / supported_other_source / unsupported / contradicted`).
   Human: Haiku extracts key claims, Google News (both editions) is searched for independent allowlisted coverage, each claim is
   corroborated / uncorroborated / contradicted; copying (5-word shingle overlap >= `review.shingle_overlap_max` 0.6) and
   external-image credit are gates. Prompt: `pipeline/prompts/reviewer.md` (never the writer/verifier prompts).
-- **Decisions:** `publish` (all gates pass), `fix_then_publish`, `hold` (leave pending with the report; nothing is ever
-  rejected or deleted). Contradicted, uncorroborated key claim, never-auto topic, any failed non-fixable gate or any error -> hold.
-- **Allowed fixes (enforce only; advisory lists them as proposed):** bot - remove ONLY sentences flagged unsupported (exact
-  text, <= `review.max_removed_fraction` of the body), replace a wrong AD date value, rewrite seoTitle/seoDescription/
-  seoFocusKeyword/tags (headline only if needed for the focus-keyword rule); human - ONLY seoTitle/seoDescription/
+- **Decisions:** bot = fix and publish (`publish` / `fix_then_publish`) or `hold`. Human = `publish`, `fix_then_publish` (SEO fields only), `flag_for_author` or `hold`. `flag_for_author` (enforce only; human posts, author-fixable failures: claims, dates, copying, image credit, excluded terms, sensitive topics) PUTs `[Needs update] ` + title and `Review: <reasons> — ` + excerpt (<= 280 chars, fixed templates + the specific finding; body/tags/SEO untouched; originals stored in `review_history.json` and the report). A flagged post is reviewed again only when its reviewHash changed AND the title marker was removed (within 30 days of the flag); the 3rd failure holds for a human moderator. Posts whose title starts `[Needs update]` or excerpt starts `Review:` are never published. Nothing is ever
+  rejected or deleted. Contradicted, uncorroborated key claim, never-auto topic, any failed non-fixable gate or any error -> hold.
+- **Allowed fixes (enforce only; advisory lists them as proposed):** bot - remove ONLY whole sentences flagged unsupported by the reviewer AND confirmed by the pipeline's own verifier record in `content_history.json` (no record = hold; exact sentence, exactly once, <= `review.max_removed_fraction` of the body), replace a wrong AD date value, rewrite seoTitle/seoDescription/
+  seoFocusKeyword/tags (headline only if needed for the focus-keyword rule); bot - an old-style footer (list + AI line) is rebuilt as the compact line from the SAME links/credit (`footer` fix); human - ONLY seoTitle/seoDescription/
   seoFocusKeyword/tags. Every fix carries a reason. Applied with `PUT /articles/{id}` (status untouched, changed fields +
   title/slug/content), then re-GET (new hash), all gates again, re-GET + hash compare, `PATCH /articles/{id}/status`. A 409
   CONTENT_CHANGED or a hash drift stops that article (recorded, never retried).
-- **Limits:** `review.max_publish_per_day` (5, UTC day), `review.min_age_minutes` (0). Deferred (cap/age) and errored
+- **Limits:** `review.max_publish_per_day` (5, UTC day), `review.min_age_minutes` (0, bot) / `min_age_minutes_human` (30), exclusive `runs/review.lock` (stale after 30 min), `--ids` still obeys the lookback unless `--ignore-lookback`. Human claims must each quote a body span and cover >= `review.human_min_claim_coverage` (0.7) of the factual sentences; an external image needs a credit line in the same or next block. Before every PUT the article is re-fetched and the write stops if its reviewHash changed since the review began (the API PUT has no hash precondition yet: server-side follow-up for pmst-api). Deferred (cap/age) and errored
   articles are not recorded as reviewed.
 - **Reports:** `runs/review_<run_id>/{review.json,report.md,usage.json,config.json}` + one summary line per article on stdout.

@@ -10,7 +10,7 @@ import re
 import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 from . import freshness, nepali_dates
@@ -23,10 +23,13 @@ from .common import canonical_url, external_id, registrable_domain, sha256_hex
 
 log = logging.getLogger(__name__)
 
-AI_DISCLOSURE = "Compiled with AI assistance from the sources below."
+# Retired 2026-12-06 (owner decision): the per-post AI line moved to the site-level Editorial Policy page. The constant
+# stays ONLY so the publish gate and the reviewer can recognise and refuse / rewrite old-style footers.
+LEGACY_AI_DISCLOSURE = "Compiled with AI assistance from the sources below."
+SOURCES_CLASSES = ("pmst-sources", "pmst-sources-line")
 YT_EMBED = re.compile(r"^https://www\.(youtube|youtube-nocookie)\.com/embed/[\w-]+(\?[\w=&%-]*)?$")
 ALLOWED_TAGS = ["p", "h2", "h3", "h4", "ul", "ol", "li", "blockquote", "strong", "em", "b", "i", "br", "a",
-                "section", "iframe"]
+                "section", "small", "iframe"]
 ALLOWED_PROTOCOLS = ["http", "https"]
 
 
@@ -53,7 +56,7 @@ def _attr_filter(tag: str, name: str, value: str) -> bool:
     if tag == "a":
         return name in ("href", "rel", "title")
     if tag in ("section", "p"):
-        return name == "class" and value.startswith("pmst-")
+        return name == "class" and value in SOURCES_CLASSES
     return False
 
 
@@ -75,24 +78,29 @@ def make_slug(title: str, ext_id: str) -> str:
     return f"{base}-{ext_id[:6]}"
 
 
+def sources_line(links: List[Tuple[str, str]], credit: Optional[str] = None, credit_url: Optional[str] = None,
+                 credit_label: Optional[str] = None) -> str:
+    """THE footer builder: one compact line, publisher display names only (no titles, no dates, no AI text).
+    links = [(url, publisher name)]; credit = e.g. "Photo: Reuters" (rendered once; cards carry none)."""
+    parts = " · ".join(f'<a href="{htmllib.escape(u, quote=True)}" rel="nofollow noopener">{htmllib.escape(n)}</a>'
+                       for u, n in links)
+    out = f"Sources: {parts}"
+    if credit:
+        c = str(credit).strip()
+        c = c if c.lower().startswith("photo") else f"Photo: {c}"
+        link = ""
+        if credit_url:
+            lab = credit_label or urlparse(credit_url).hostname or registrable_domain(credit_url)
+            link = (f' – <a href="{htmllib.escape(credit_url, quote=True)}" rel="nofollow noopener">'
+                    f'{htmllib.escape(lab)}</a>')
+        out += f" · {htmllib.escape(c)}{link}"
+    return f'<section class="pmst-sources"><p class="pmst-sources-line"><small>{out}</small></p></section>'
+
+
 def sources_footer(sources: List[Dict[str, Any]], image_credit: Optional[str] = None,
                    image_source_url: Optional[str] = None, publisher_for_image: Optional[str] = None) -> str:
-    items = []
-    for s in sources:
-        label = htmllib.escape(f"{s.get('publisher') or s['domain']} – {s.get('title') or s['url']}")
-        date = f" ({htmllib.escape(str(s['date'])[:10])})" if s.get("date") else ""
-        if s.get("via"):  # syndicated wire copy: cite the kept member only, credit the wire
-            date += f" (via {htmllib.escape(str(s['via']))})"
-        items.append(f'<li><a href="{htmllib.escape(s["url"], quote=True)}" rel="nofollow noopener">{label}</a>{date}</li>')
-    img = ""
-    if image_credit:  # the single place image attribution is rendered (og / Commons; cards carry none)
-        link = ""
-        if image_source_url:
-            link = (f' – <a href="{htmllib.escape(image_source_url, quote=True)}" rel="nofollow noopener">'
-                    f'{htmllib.escape(urlparse(image_source_url).hostname or registrable_domain(image_source_url))}</a>')
-        img = f'<p>{htmllib.escape(image_credit)}{link}</p>'
-    return (f'<section class="pmst-sources"><h3>Sources</h3>'
-            f'<p class="pmst-ai-disclosure">{AI_DISCLOSURE}</p><ol>{"".join(items)}</ol>{img}</section>')
+    links = [(s["url"], str(s.get("publisher") or s["domain"])) for s in sources]   # syndicated wire copy: kept member only
+    return sources_line(links, image_credit, image_source_url)
 
 
 def build_content(draft_html: str, sources: List[Dict[str, Any]], image_credit=None, image_source_url=None) -> str:
@@ -298,8 +306,54 @@ def seo_check(payload: Dict[str, Any], raw_tags: Optional[List[Any]] = None) -> 
     return None
 
 
+def parse_line(line) -> Tuple[List[Tuple[str, str]], Optional[Dict[str, Optional[str]]]]:
+    """-> ([(href, publisher)] before the credit, {"text","url","label"} or None) from a p.pmst-sources-line tag."""
+    from bs4 import NavigableString, Tag
+    links: List[Tuple[str, str]] = []
+    credit: Optional[Dict[str, Optional[str]]] = None
+    for node in line.descendants:
+        if isinstance(node, NavigableString):
+            m = re.search(r"Photo.*", str(node)) if credit is None else None
+            if m:
+                credit = {"text": re.sub(r"\s*[–-]\s*$", "", m.group(0)).strip(), "url": None, "label": None}
+        elif isinstance(node, Tag) and node.name == "a" and node.get("href"):
+            if credit is None:
+                links.append((node["href"], " ".join(node.get_text(" ").split())))
+            else:
+                credit["url"], credit["label"] = node["href"], " ".join(node.get_text(" ").split())
+    return links, credit
+
+
+def footer_check(cfg, content: str, allow, max_tier: int, media: Optional[Dict[str, Any]] = None) -> Optional[str]:
+    """pmst-sources compact line with >= min_sources independent allowlisted links (+ the photo credit when the image
+    needs one); an old-style AI-disclosure footer is refused (regression guard)."""
+    from .common import allow_lookup
+    soup = BeautifulSoup(content or "", "lxml")
+    sec = soup.select_one("section.pmst-sources")
+    if "AI assistance" in (content or "") or soup.select_one(".pmst-ai-disclosure"):
+        return "old-style AI disclosure footer present (retired 2026-12-06)"
+    line = sec.select_one("p.pmst-sources-line") if sec else None
+    if line is None:
+        return "sources footer: pmst-sources line missing"
+    doms, bad = set(), []
+    links, _credit = parse_line(line)
+    for href, _label in links:
+        m = allow_lookup(href, allow)
+        if m is None or m[1] > max_tier:
+            bad.append(href)
+        else:
+            doms.add(registrable_domain(href))
+    if bad:
+        return f"pmst-sources line links not on the allowlist: {bad[:2]}"
+    if len(doms) < int(cfg["min_sources"]):
+        return f"pmst-sources line has {len(doms)} independent allowlisted link(s) < min_sources {cfg['min_sources']}"
+    if media and media.get("image_credit") and "Photo" not in line.get_text(" "):
+        return "photo credit missing from the pmst-sources line"
+    return None
+
+
 def gate_check(cfg: Dict[str, Any], article: Dict[str, Any], decisions: Dict[str, Any], payload: Dict[str, Any],
-               allow: Dict[str, int]) -> Optional[str]:
+               allow: Dict[str, int], media: Optional[Dict[str, Any]] = None) -> Optional[str]:
     """Mandatory publish gates. Returns the refusal reason, or None when every gate passes."""
     topic = article["topic"]
     d = decisions.get(topic["topic"])
@@ -322,8 +376,9 @@ def gate_check(cfg: Dict[str, Any], article: Dict[str, Any], decisions: Dict[str
     if dp:
         return "date: " + "; ".join(nepali_dates.describe_problem(p) for p in dp[:3])
     content = payload.get("content") or ""
-    if 'class="pmst-sources"' not in content or AI_DISCLOSURE not in content:
-        return "sources footer / AI disclosure missing"
+    why = footer_check(cfg, content, allow, max_tier, media)
+    if why:
+        return why
     if payload.get("status") != POSTER_STATUS:
         return f"status must be {POSTER_STATUS!r}"
     draft = article.get("draft") or {}
@@ -371,7 +426,7 @@ def publish_all(ctx, api=None, env=None) -> Dict[str, Any]:
         status = POSTER_STATUS  # the poster never publishes; auto-publish belongs to the (future) reviewer
         payload = build_payload(cfg, article, media_items.get(topic["topic"], {}), status)
         slug = payload["slug"]
-        why = gate_check(cfg, article, decisions, payload, allow)
+        why = gate_check(cfg, article, decisions, payload, allow, media_items.get(topic["topic"], {}))
         if why:
             log.warning("publish gate refused %r: %s", topic["topic"], why)
             refusals.append({"topic": topic["topic"], "reason": why})

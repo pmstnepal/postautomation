@@ -285,7 +285,7 @@ For issues or questions:
 ~~Built (Phase 1 + 2, uncommitted on branch `feature/postautomation`):~~ **Corrected 2026-12-06:** committed and pushed on `feature/postautomation` (reason: committed and pushed). Built:
 - `pipeline/` package: config layering, trend scout (Trends RSS, News RSS, YouTube; one Haiku scoring call), source gatherer
   (allowlist + trust_tier, trafilatura, SSRF guard), writer (Sonnet) + verifier (Haiku), media (og:image + credit, optional
-  Pillow brand layout, `/media/upload`), publisher (sha256 external_id, deterministic slug, bleach, Sources footer + AI disclosure,
+  Pillow brand layout, `/media/upload`), publisher (sha256 external_id, deterministic slug, bleach, one compact `pmst-sources` line (publisher names; AI transparency lives on the site Editorial Policy page, owner decision 2026-12-06),
   pending-by-default, auto-publish gate, 409 = already posted).
 - Legacy fixes: absolute imports and deterministic slug in `pmst_api.py`, sha256 dedup in `news_scraper.py`, `video_filters` key,
   Cognito region env + `SECRET_HASH`, DALL-E removed from `main.py` (`ContentProcessor` still uses OpenAI; not migrated).

@@ -211,6 +211,8 @@ def test_reviewer_holds_human_mismatch_without_editing(tmp_path, monkeypatch):
                            seoDescription=tr.GOOD_SEO_FIX["seo_description"])
     env, api = tr.make_env(c, tmp_path, [art], tr.human_llm(), enforce=True)
     rep = tr.rv.review_article(env, "h1")
-    assert rep["decision"] == "hold" and not api.ops("PUT") and not api.ops("PATCH")
+    assert rep["decision"] == "flag_for_author" and not api.ops("PATCH")
+    put = api.ops("PUT")[0][2]
+    assert put["content"] == html and "November 30, 2024" in put["excerpt"] and put["title"].startswith("[Needs update] ")
     assert "December 1, 2024" in rep["decision_reason"] and "November 30, 2024" in rep["decision_reason"]
     assert "review_human_claims" not in env.llm.seen

@@ -12,8 +12,7 @@ Every run executes these stages in this order; none can be skipped by config, en
 
 `--stage N` resumes at stage N only if the stage files of stages 1..N-1 exist and are valid (see SCHEMA);
 otherwise the run exits 1 with a clear message. Publish refuses (gate_refusals in summary.json) any draft lacking a
-freshness verdict, >= min_sources allowlisted syndication groups, a passed verifier result, the sources footer + AI
-disclosure, or status "pending". summary.json `flow` lists every stage with status/started/ended.
+freshness verdict, >= min_sources allowlisted syndication groups, a passed verifier result, the pmst-sources line (>= min_sources allowlisted links; no AI line), or status "pending". summary.json `flow` lists every stage with status/started/ended.
 """
 import json
 from datetime import datetime, timezone

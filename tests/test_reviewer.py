@@ -14,11 +14,17 @@ from pipeline import review as rv  # noqa: E402
 from pipeline.llm import BudgetExceeded  # noqa: E402
 from tests.seo_fixture import GOOD_SEO  # noqa: E402
 
+BOT_ID = "4f9c1625-58a7-4d4c-9126-8bec6e14c3a8"
 NOW = datetime(2026, 12, 7, 12, 0, tzinfo=timezone.utc)
-FOOTER = ('<section class="pmst-sources"><h3>Sources</h3><p class="pmst-ai-disclosure">'
-          'Compiled with AI assistance from the sources below.</p><ol>'
-          '<li><a href="https://kathmandupost.com/a" rel="nofollow noopener">Kathmandu Post - a</a></li>'
-          '<li><a href="https://apnews.com/b" rel="nofollow noopener">AP - b</a></li></ol></section>')
+OLD_FOOTER = ('<section class="pmst-sources"><h3>Sources</h3><p class="pmst-ai-disclosure">'
+              'Compiled with AI assistance from the sources below.</p><ol>'
+              '<li><a href="https://kathmandupost.com/a" rel="nofollow noopener">Kathmandu Post – Quake story</a> (2026-12-07)</li>'
+              '<li><a href="https://apnews.com/b" rel="nofollow noopener">AP – b</a> (2026-12-07) (via Reuters)</li></ol>'
+              '<p>Photo: Wikimedia Commons – <a href="https://commons.wikimedia.org/wiki/File:X.jpg" '
+              'rel="nofollow noopener">commons.wikimedia.org</a></p></section>')
+FOOTER = ('<section class="pmst-sources"><p class="pmst-sources-line"><small>Sources: '
+          '<a href="https://kathmandupost.com/a" rel="nofollow noopener">Kathmandu Post</a> · '
+          '<a href="https://apnews.com/b" rel="nofollow noopener">AP</a></small></p></section>')
 BOT_P2 = "<p>Rescue teams searched buildings. The quake cost 500 million dollars. Schools will reopen Friday.</p>"
 BOT_BODY = "<p>A strong Kathmandu quake shook the valley on Monday, officials said.</p>" + BOT_P2
 
@@ -30,7 +36,7 @@ def ago(hours):
 def bot_article(aid="b1", hours=2, **over):
     a = {"id": aid, "title": "Kathmandu quake rattles the valley", "slug": f"quake-{aid}",
          "excerpt": "A Kathmandu quake shook the valley on Monday.", "content": BOT_BODY + FOOTER,
-         "category": "nepal-news", "status": "pending", "authorName": "PMST US-Nepal", "createdAt": ago(hours),
+         "category": "nepal-news", "status": "pending", "authorName": "PMST US-Nepal", "authorId": BOT_ID, "createdAt": ago(hours),
          "seoTitle": GOOD_SEO["title"], "seoDescription": GOOD_SEO["description"],
          "seoFocusKeyword": GOOD_SEO["focus_keyword"], "tags": GOOD_SEO["keywords"], "imageKey": None}
     a.update(over)
@@ -41,7 +47,7 @@ def human_article(aid="h1", hours=3, **over):
     a = {"id": aid, "title": "Nepali film festival opens in Dallas", "slug": f"festival-{aid}",
          "excerpt": "A film festival for Nepali cinema opens Saturday in Dallas.",
          "content": "<p>The Nepali film festival opens in Dallas on Saturday with 20 films.</p><p>Tickets are sold online.</p>",
-         "category": "entertainment", "status": "pending", "authorName": "Sita Rai", "createdAt": ago(hours),
+         "category": "entertainment", "status": "pending", "authorName": "Sita Rai", "authorId": "11111111-0000-0000-0000-000000000001", "createdAt": ago(hours),
          "seoTitle": "Nepali film festival opens in Dallas this Saturday with twenty films from the region",
          "seoDescription": "short", "seoFocusKeyword": "film festival",
          "tags": ["film", "Nepal", "Dallas", "festival", "cinema"], "imageKey": None}
@@ -146,6 +152,17 @@ def make_env(cfg, tmp_path, arts, llm, enforce=False, **kw):
     return env, api
 
 
+def seed_pipeline(tmp_path, slug, claims=None, unclaimed=None):
+    """A content_history.json entry as freshness.record_history writes it (the verifier's view of the draft)."""
+    p = tmp_path / "runs" / "content_history.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps([{
+        "external_id": "x", "slug": slug, "title": "t", "dry_run": False, "posted_at": ago(1.5),
+        "claims": claims if claims is not None else ["A strong Kathmandu quake shook the valley on Monday, officials said.",
+                                                     "Rescue teams searched buildings.", "Schools will reopen Friday."],
+        "unclaimed": unclaimed if unclaimed is not None else ["number 500 million"], "verification_flags": []}]), encoding="utf-8")
+
+
 def bot_llm(*verdicts, topic="none", seo=None):
     h = {"review_bot_claims": bot_claims(*verdicts, topic=topic), "judge_freshness": {}}
     if seo:
@@ -197,6 +214,7 @@ def test_bot_clean_article_published_with_current_hash(cfg, tmp_path):
 
 
 def test_bot_sentence_removal_touches_only_flagged_sentence(cfg, tmp_path):
+    seed_pipeline(tmp_path, "quake-b1")
     env, api = make_env(cfg, tmp_path, [bot_article()], bot_llm("supported", "supported", "unsupported", "supported"), enforce=True)
     before = api.arts["b1"]["content"]
     rep = rv.review_article(env, "b1")
@@ -211,6 +229,7 @@ def test_bot_sentence_removal_touches_only_flagged_sentence(cfg, tmp_path):
 
 
 def test_put_then_reget_then_patch_uses_new_hash(cfg, tmp_path):
+    seed_pipeline(tmp_path, "quake-b1")
     env, api = make_env(cfg, tmp_path, [bot_article()], bot_llm("supported", "supported", "unsupported", "supported"), enforce=True)
     old_hash = api._hash("b1")
     rv.review_article(env, "b1")
@@ -262,12 +281,13 @@ def test_bot_unfindable_unsourced_sentence_holds(cfg, tmp_path):
 
 
 def test_bot_too_much_removed_holds(cfg, tmp_path):
+    seed_pipeline(tmp_path, "quake-b1", claims=[])
     env, api = make_env(cfg, tmp_path, [bot_article()], bot_llm("unsupported", "supported", "supported", "supported"), enforce=True)
     rep = rv.review_article(env, "b1")
     assert rep["decision"] == "hold" and "needs a rewrite" in rep["decision_reason"]
 
 
-def test_bot_missing_footer_or_disclosure_holds(cfg, tmp_path):
+def test_bot_missing_footer_holds(cfg, tmp_path):
     env, api = make_env(cfg, tmp_path, [bot_article(content=BOT_BODY)], bot_llm(*ALL_OK), enforce=True)
     rep = rv.review_article(env, "b1")
     assert rep["decision"] == "hold" and "sources_footer" in rep["decision_reason"]
@@ -336,9 +356,11 @@ def test_hash_drift_before_patch_stops_without_patching(cfg, tmp_path):
 
 # ---- human ----------------------------------------------------------------------------------------------------------
 
-def human_llm(verdict="corroborated", importance="key", seo=GOOD_SEO_FIX, topic="none"):
+def human_llm(verdict="corroborated", importance="key", seo=GOOD_SEO_FIX, topic="none",
+              quote="The Nepali film festival opens in Dallas on Saturday with 20 films."):
     return FakeLLM(
-        review_human_claims={"claims": [{"claim": "The festival opens Saturday in Dallas", "importance": importance}],
+        review_human_claims={"claims": [{"claim": "The festival opens Saturday in Dallas", "importance": importance,
+                                         "quote": quote}],
                              "search_query": "Nepali film festival Dallas", "topic_class": topic, "flags": []},
         review_human_judge={"verdicts": [{"index": 0, "verdict": verdict, "supporting_source_idx": [0], "note": ""}]},
         review_seo_fix=seo, judge_freshness={})
@@ -376,15 +398,15 @@ def test_human_never_gets_headline_or_body_change(cfg, tmp_path, corroboration):
 def test_human_uncorroborated_key_claim_holds(cfg, tmp_path, corroboration):
     env, api = make_env(cfg, tmp_path, [human_article()], human_llm("uncorroborated"), enforce=True)
     rep = rv.review_article(env, "h1")
-    assert rep["decision"] == "hold" and "uncorroborated" in rep["decision_reason"]
-    assert not api.ops("PUT") and not api.ops("PATCH")
+    assert rep["decision"] == "flag_for_author" and "uncorroborated" in rep["decision_reason"]
+    assert len(api.ops("PUT")) == 1 and not api.ops("PATCH")      # only the flag edit; never published
 
 
 def test_human_contradicted_holds_and_minor_uncorroborated_passes(cfg, tmp_path, corroboration):
     env, api = make_env(cfg, tmp_path, [human_article()], human_llm("contradicted", importance="minor"), enforce=True)
-    assert rv.review_article(env, "h1")["decision"] == "hold"
+    assert rv.review_article(env, "h1")["decision"] == "flag_for_author"
     llm = human_llm("uncorroborated", importance="minor")
-    llm.handlers["review_human_claims"]["claims"].append({"claim": "Doors open at six", "importance": "key"})
+    llm.handlers["review_human_claims"]["claims"].append({"claim": "Doors open at six", "importance": "key", "quote": "Tickets are sold online."})
     llm.handlers["review_human_judge"]["verdicts"] = [
         {"index": 0, "verdict": "uncorroborated", "supporting_source_idx": [], "note": ""},
         {"index": 1, "verdict": "corroborated", "supporting_source_idx": [0], "note": ""}]
@@ -396,7 +418,7 @@ def test_human_no_independent_coverage_holds(cfg, tmp_path, monkeypatch):
     monkeypatch.setattr(rv.source_gatherer, "gather_topic", lambda *a, **k: None)
     env, api = make_env(cfg, tmp_path, [human_article()], human_llm(), enforce=True)
     rep = rv.review_article(env, "h1")
-    assert rep["decision"] == "hold" and "review_human_judge" not in env.llm.seen
+    assert rep["decision"] == "flag_for_author" and "review_human_judge" not in env.llm.seen
 
 
 def test_human_copying_holds(cfg, tmp_path, monkeypatch):
@@ -405,16 +427,16 @@ def test_human_copying_holds(cfg, tmp_path, monkeypatch):
     monkeypatch.setattr(rv.source_gatherer, "gather_topic", lambda *a, **k: {"sources": [
         {"url": "https://kathmandupost.com/x", "domain": "kathmandupost.com", "publisher": "KP", "title": "t", "date": None,
          "tier": 1, "text": body + " More text follows here."}]})
-    env, api = make_env(cfg, tmp_path, [art], human_llm(), enforce=True)
+    env, api = make_env(cfg, tmp_path, [art], human_llm(quote=body), enforce=True)
     rep = rv.review_article(env, "h1")
-    assert rep["decision"] == "hold" and "copying" in rep["decision_reason"]
+    assert rep["decision"] == "flag_for_author" and "copying" in rep["decision_reason"]
 
 
 def test_human_external_image_needs_credit(cfg, tmp_path, corroboration):
     art = human_article(featuredImage="https://images.example.org/p.jpg")
     env, api = make_env(cfg, tmp_path, [art], human_llm(), enforce=True)
     rep = rv.review_article(env, "h1")
-    assert rep["decision"] == "hold" and "image_credit" in rep["decision_reason"]
+    assert rep["decision"] == "flag_for_author" and "image_credit" in rep["decision_reason"]
     art = human_article(featuredImage="https://images.example.org/p.jpg",
                         content="<p>The Nepali film festival opens in Dallas on Saturday with 20 films.</p><p>Photo: Ram Thapa.</p>")
     env, api = make_env(cfg, tmp_path, [art], human_llm(), enforce=True)
@@ -424,6 +446,7 @@ def test_human_external_image_needs_credit(cfg, tmp_path, corroboration):
 # ---- modes, caps, errors, reports ---------------------------------------------------------------------------------------
 
 def test_advisory_never_writes_and_does_not_mark_reviewed(cfg, tmp_path):
+    seed_pipeline(tmp_path, "quake-b1")
     env, api = make_env(cfg, tmp_path, [bot_article()], bot_llm("supported", "supported", "unsupported", "supported"), enforce=False)
     run_dir = tmp_path / "runs" / "review_t1"
     doc = rv.run_review(env, None, 48, 20, "local", run_dir)
@@ -487,6 +510,7 @@ def test_budget_exceeded_aborts_run_with_exit_2(cfg, tmp_path):
 
 
 def test_put_failure_holds_without_patch(cfg, tmp_path):
+    seed_pipeline(tmp_path, "quake-b1")
     env, api = make_env(cfg, tmp_path, [bot_article()], bot_llm("supported", "supported", "unsupported", "supported"), enforce=True)
 
     def bad_put(i, body):
@@ -510,8 +534,11 @@ def test_find_remove_exact_and_paragraph_cleanup():
 
 def test_parse_footer_and_classification():
     f = rv.parse_footer(BOT_BODY + FOOTER)
-    assert f["present"] and f["disclosure"] and [s["url"] for s in f["sources"]] == ["https://kathmandupost.com/a", "https://apnews.com/b"]
-    assert rv.is_bot(bot_article()) and not rv.is_bot(human_article())
+    assert f["present"] and not f["legacy"] and [s["url"] for s in f["sources"]] == ["https://kathmandupost.com/a", "https://apnews.com/b"]
+    ids = [BOT_ID]
+    assert rv.is_bot(bot_article(), ids) and not rv.is_bot(human_article(), ids)
+    assert not rv.is_bot(human_article(authorName="PMST US-Nepal"), ids)   # display name is never used
+    assert not rv.is_bot({"authorName": "PMST US-Nepal"}, ids)
     assert not rv.parse_footer("<p>x</p>")["present"]
 
 
@@ -529,7 +556,7 @@ def test_cli_defaults_to_advisory_and_local(monkeypatch, tmp_path):
         seen["target"] = target
         return FakeApi([])
 
-    def fake_run(env, ids, lb, mx, target, run_dir):
+    def fake_run(env, ids, lb, mx, target, run_dir, ignore_lookback=False):
         seen.update(enforce=env.enforce, lb=lb, mx=mx, ids=ids)
         return {"_code": 0}
     monkeypatch.setattr(rv, "build_reviewer_api", fake_build)

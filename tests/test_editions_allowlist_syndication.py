@@ -184,4 +184,4 @@ def test_min_sources_counts_groups_not_copies():
 def test_footer_cites_kept_member_only_with_via():
     a = src("abcnews.com", STORY, "T", 1, via="AP")
     html = publisher.sources_footer([a])
-    assert "abcnews.com" in html and "(via AP)" in html and html.count("<li>") == 1
+    assert "abcnews.com" in html and html.count("<a ") == 1 and "<li>" not in html   # kept member only; compact line
