@@ -9,6 +9,9 @@ best topics. Rules:
 - `search_query` must be a concise news search query (3-8 words) likely to find reputable articles.
 - Relevance: only topics about Nepal, Nepali people (incl. the diaspora) or Nepali works. "Kollywood" alone is Tamil cinema:
   reject Indian/Tamil/Telugu/Bollywood/Hollywood items unless a Nepali person or work is central.
+- `topic_class`: community, culture, diaspora, events, official (soft news); politics, crime, disaster, accident, health,
+  deaths (hard news); or other. Classify EVERY topic by what it really is, in every category (a sports avalanche = disaster,
+  a celebrity death = deaths, a cricketer's arrest = crime). When unsure choose the hard class: hard news needs two independent sources and the owner's approval.
 - `category` must be one of the allowed categories exactly. `category_fit` (0-1) is your honest confidence that the
   topic really belongs in it; fact-checks, viral-claim debunks, general news and politics are NOT entertainment. A low fit
   is better than forcing a topic into a category.

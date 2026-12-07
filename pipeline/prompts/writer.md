@@ -58,3 +58,11 @@ ATTRIBUTION STYLE (owner rule 2026-12-07; the footer sources line is the outlet 
 - Exception: a single outlet's own exclusive/original reporting (its interview, investigation, documents or poll) keeps
   the outlet name ("<Outlet> reported ...").
 - Claims still map to source_idx in `claims`; the body does not need to show which source.
+
+SINGLE-SOURCE AND NEPALI-SOURCE POSTS (owner rule 2026-12-07)
+- Some entertainment, sports and soft-news posts rest on ONE source. Then attribute EVERYTHING ("according to reports",
+  "the makers announced", "the organisers said", "reportedly"); add NOTHING beyond the source: no invented detail, no
+  speculation presented as fact, no gossip about private lives. An engaging tone is fine for entertainment, never at the
+  cost of accuracy.
+- A Nepali-language source: translate faithfully. Names, numbers, dates and times stay exact (use the FACTS TABLE and DATE
+  TABLE); a quote may be translated but must be marked as translated ("in a translated statement") and never invented.

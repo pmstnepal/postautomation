@@ -78,7 +78,29 @@ freshness_window_days: 30          # compare with posts/site articles from the l
 freshness_prefilter_threshold: 0.25  # loose title-token Jaccard that makes a prior article "related" (no LLM below it)
 allow_follow_ups: true             # false = every related story is skipped as DUPLICATE
 recency_hours: 48
-min_sources: 2
+min_sources: 2                 # global default; categories below follow source_policy
+# Owner decision 2026-12-07: per-category source policy (pipeline/source_policy.py). Wire copies still count once.
+#   entertainment: 1 source, any trusted (tier<=2) OR an entertainment-only tier-3 source (never counts for news/sports)
+#   sports: 1 source, trusted (tier<=2) OR an official body/scorecard domain (sports only)
+#   nepal-news SOFT (community/culture/diaspora/events/official): 1 if that source is tier 1 or official/primary, else 2
+#   nepal-news HARD (politics/crime/disaster/accident/health/deaths or a never-auto term, or unknown class): 2, awaiting_owner
+source_policy:
+  entertainment: {min_sources: 1}
+  sports: {min_sources: 1}
+  nepal_news_soft: {min_sources: 1}
+  nepal_news_hard: {min_sources: 2}
+  hard_classes: [politics, crime, disaster, accident, health, deaths]
+  soft_classes: [community, culture, diaspora, events, official]
+  official_primary_sources: ["*.gov.np", uscis.gov, state.gov, np.usembassy.gov, mofa.gov.np]
+  entertainment_tier: 3
+  # host (+ optional path prefixes). Entertainment ONLY; these never count for news or sports. Owner can edit.
+  entertainment_sources:
+    - {domain: onlinekhabar.com, paths: ["/entertainment", "/content/entertainment", "/kala"]}
+    # ratopati story URLs carry no section (/story/<id>/...), so only explicit section paths qualify (owner: verify/extend)
+    - {domain: ratopati.com, paths: ["/entertainment", "/kala", "/cinema", "/category/entertainment"]}
+    - {domain: setopati.com, paths: ["/kala", "/entertainment"]}
+  # official bodies / scorecards, sports ONLY (kept conservative; verify and edit)
+  sports_official_sources: [icc-cricket.com, cricketnepal.org.np, the-anfa.com]
 max_sources_per_topic: 3
 source_token_cap: 1500       # approx tokens per source (chars/4)
 max_articles_per_run: 3
@@ -187,14 +209,17 @@ review:
   advisory_history_max: 500     # advisory entries kept in runs/review_history.json
   site_categories: [nepal-news, entertainment, sports, housing-rental]
   # Never auto-publish these topic classes (article category OR the model's topic_class) or any term below -> hold.
-  never_auto_categories: [politics, crime, health, deaths]
+  never_auto_categories: [politics, crime, health, deaths, disaster, accident]
   # Matched on title+excerpt+body, bot AND human posts. English = case-insensitive word-START stems (kill -> killed,
   # killing); Devanagari = whole word incl. common postpositions. False positives (e.g. "deadline", "court" in
   # "courtesy") just mean "held for the owner" - safe by design.
   never_auto_terms: [kill, dead, death, died, dies, murder, homicide, suicide, "body found", funeral, obituary,
-                     "passed away", accident, crash, collision, injur, casualt,
+                     "passed away", "passes away", "pass away", demise, "निधन", accident, crash, collision, injur, casualt,
                      police, arrest, charged, court, verdict, sentence, jail, prison, rape, assault, robber, fraud,
                      smuggl, drugs, "shot dead",
+                     avalanche, flood, landslide, earthquake, quake, missing, detained, fire, wildfire, blaze, collapse,
+                     rescue, stranded, evacuat, storm, drown, stampede, explosion,
+                     "बाढी", "पहिरो", "भूकम्प", "हिमपहिरो", "बेपत्ता", "आगलागी", "उद्धार", "हिरासत",
                      election, minister, parliament, "political party", "party leader", government, protest, strike, bandh,
                      hospital, disease, outbreak, epidemic, covid, cancer, vaccin, medicine,
                      "मृत्यु", "मृत", "मारिए", "हत्या", "आत्महत्या", "दुर्घटना", "घाइते", "प्रहरी", "पक्राउ", "अदालत",

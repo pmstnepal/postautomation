@@ -268,6 +268,9 @@ def verify_article(llm, cfg: Dict[str, Any], topic: Dict[str, Any], draft: Dict[
         flags.append("facts: " + "; ".join(f["message"] for f in fact_block[:5]))
     if removed:
         flags.append("removed unsupported sentence(s): " + " | ".join(r[:80] for r in removed))
+    single = len(topic.get("sources") or []) == 1 and (topic.get("brief") or {}).get("basis") != "original"
+    if single and unclaimed:
+        flags.append("single-source post: every number/name must be in the claims (unclaimed: " + "; ".join(unclaimed[:5]) + ")")
     reject = check_follow_up(res, fu) if fu else []
     if reject:
         flags.append("follow-up rejected: " + "; ".join(reject))
@@ -279,7 +282,8 @@ def verify_article(llm, cfg: Dict[str, Any], topic: Dict[str, Any], draft: Dict[
         "scores": res.get("scores"),
         "quality_score": quality,
         "claims_verified": all_verified and not draft.get("problems") and not unclaimed_block and not reject
-                           and not date_problems and not fact_block,
+                           and not date_problems and not fact_block and not (single and unclaimed),
+        "single_source": single,
         "fact_findings": fact_findings,
         "removed_unsupported": removed,
         "date_findings": dates["findings"],

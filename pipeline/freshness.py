@@ -113,6 +113,9 @@ def record_history(ctx, article: Dict[str, Any], ext_id: str, slug: str, article
         "unclaimed": list((article.get("verification") or {}).get("unclaimed") or []),
         "verification_flags": [str(f) for f in ((article.get("verification") or {}).get("flags") or [])][:20],
     }
+    from . import source_policy
+    entry["hard_news"] = bool(source_policy.is_hard(ctx.cfg, topic))   # the reviewer never auto-publishes hard news
+    entry["topic_class"] = topic.get("topic_class")
     bm = topic.get("brief")
     if bm:   # the reviewer verifies original stories against the stored brief (hash-checked)
         entry.update(basis=bm.get("basis"), brief_id=bm.get("id"), brief_hash=bm.get("hash"),

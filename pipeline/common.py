@@ -224,6 +224,19 @@ def fetch_feed(url: str, timeout: int = 20):
     return feedparser.parse(http_get(url, timeout).content)
 
 
+def has_never_term(text: str, term: str) -> bool:
+    """Never-auto matcher shared by the pipeline and the reviewer. English: case-insensitive match on word STARTS (stems:
+    'kill' hits killed/killing). Devanagari: whole word with common Nepali postpositions/plural."""
+    import unicodedata
+    dev = "ऀ-ॿ"
+    suffix = "(?:हरू(?:ले|को|मा|लाई)?|ले|को|का|की|मा|लाई|बाट|देखि|नै|हरु)?"
+    text = unicodedata.normalize("NFC", text or "")
+    term = unicodedata.normalize("NFC", term)
+    if re.search(f"[{dev}]", term):
+        return re.search(f"(?<![\\w{dev}])" + re.escape(term) + suffix + f"(?![\\w{dev}])", text) is not None
+    return re.search(r"(?<!\w)" + re.escape(term), text, re.I) is not None
+
+
 class GoogleNewsBudget(RuntimeError):
     """The per-phase Google News request budget is used up."""
 

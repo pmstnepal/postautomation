@@ -17,7 +17,7 @@ from bs4 import BeautifulSoup
 
 from .common import (GNEWS, gnews_get, allow_key, allow_lookup, fetch_feed, host_of, is_google_news_host, redact_url,
                      registrable_domain)
-from . import syndication
+from . import source_policy, syndication
 from .config import category_limits
 from .trend_scout import edition_params, google_news_rss_url, hl_for
 
@@ -487,6 +487,9 @@ def gather_topic(topic: Dict[str, Any], cfg: Dict[str, Any], allow: Dict[str, in
                  ) -> Optional[Dict[str, Any]]:
     """Return topic with `sources` (>= min_sources independent domains) or None. `diag` (optional) receives plain facts
     about why a topic fell short (usable domains, non-article pages, fetch failures, top-up)."""
+    cat = topic.get("category")
+    base_allow = allow
+    allow = {**allow, **source_policy.extra_allow(cfg, cat)}          # category-only lists (entertainment tier 3, sports official)
     editions = list(cfg.get("google_news_editions") or ["US:en"])
     if news_search is None:
         news_search = lambda q, h: search_editions(q, h, editions)  # noqa: E731
@@ -494,7 +497,7 @@ def gather_topic(topic: Dict[str, Any], cfg: Dict[str, Any], allow: Dict[str, in
     diag = diag if diag is not None else {}
     diag.update(fetch_failures=[], non_article=[], topup={"attempted": False, "added": 0}, usable=[])
     pats = non_article_patterns(cfg)
-    max_tier = int(cfg["max_trust_tier"])
+    max_tier = source_policy.max_tier_for(cfg, cat)
     seen = seen if seen is not None else []
     start = len(seen)
 
@@ -504,6 +507,8 @@ def gather_topic(topic: Dict[str, Any], cfg: Dict[str, Any], allow: Dict[str, in
             r = resolve_entry(e, allow, max_tier, stats, publisher_index, decode, rejected, seen, pats)
             if r:
                 out.append(r)
+        # host-level extras are widened above; the exact rule (path prefixes, tier lists per category) is enforced here
+        out = [c for c in out if source_policy.evidence_tier(c[1], cfg, cat, base_allow) is not None]
         out.sort(key=lambda c: c[0])
         return out
 
@@ -521,7 +526,7 @@ def gather_topic(topic: Dict[str, Any], cfg: Dict[str, Any], allow: Dict[str, in
                 continue
             try:
                 final, html = fetch(url)
-                if tier_for(final, allow, max_tier) is None:
+                if source_policy.evidence_tier(final, cfg, cat, base_allow) is None:
                     continue
                 s = extract_source(final, html, int(cfg["source_token_cap"]))
             except Exception as ex:
@@ -556,7 +561,7 @@ def gather_topic(topic: Dict[str, Any], cfg: Dict[str, Any], allow: Dict[str, in
     max_fetch = max_groups * 3   # wire copies are fetched too, so allow a few extra fetches
     collect(cands, max_fetch)
     sources = independent()
-    need = int(cfg["min_sources"])
+    need, rule = source_policy.required(cfg, topic, sources)
     if cfg.get("source_topup", True) and 1 <= len(sources) < need:
         # ONE extra search for the headline restricted to allowlisted domains (US + NP editions, same decoder budget)
         stats["topup_attempts"] += 1
@@ -569,6 +574,7 @@ def gather_topic(topic: Dict[str, Any], cfg: Dict[str, Any], allow: Dict[str, in
         before = len(sources)
         collect(extra, max_fetch + max_groups)
         sources = independent()
+        need, rule = source_policy.required(cfg, topic, sources)
         diag["topup"]["added"] = max(0, len(sources) - before)
         if len(sources) > before:
             stats["topup_successes"] += 1
@@ -577,10 +583,12 @@ def gather_topic(topic: Dict[str, Any], cfg: Dict[str, Any], allow: Dict[str, in
     diag["non_article"] = [{"domain": n.get("domain_real") or n["domain"], "page": n.get("page")}
                            for n in mine if n.get("result") == "skipped_non_article"]
     diag["not_allowlisted"] = sum(1 for n in mine if n.get("result") == "rejected_not_allowlisted")
+    diag["policy"] = source_policy.applied(cfg, topic, sources)
     if len(sources) < need:
         return None
     return dict(topic, sources=sources, syndication_groups=syndication.describe(groups),
-                independent_groups=len(sources), fetched_sources=len(fetched))
+                independent_groups=len(sources), fetched_sources=len(fetched),
+                source_policy_applied=source_policy.applied(cfg, topic, sources))
 
 
 def brief_link_sources(b: Dict[str, Any], cfg: Dict[str, Any], allow, fetch=fetch_html, require_allowed=True):

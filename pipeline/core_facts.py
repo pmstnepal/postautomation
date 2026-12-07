@@ -128,9 +128,13 @@ def find_places(text: str) -> List[Tuple[str, str]]:
     taken = normalize(text)
     found = []
     for alias_n, canon, disp in gazetteer():
-        if _has(taken, alias_n):
+        if any(_is_dev(ch) for ch in alias_n):   # Devanagari: allow a glued postposition (काठमाडौंमा = in Kathmandu)
+            rx = re.compile(r"(?<![ऀ-ॿ\w])" + re.escape(alias_n) + r"(?:मा|ले|को|का|की|बाट|लाई|देखि|सम्म|हरू|हरु|मै|नै)?(?![ऀ-ॿ\w])")
+        else:
+            rx = re.compile(r"(?<!\w)" + re.escape(alias_n) + r"(?!\w)")
+        if rx.search(taken):
             found.append((canon, disp))
-            taken = re.sub(r"(?<!\w)" + re.escape(alias_n) + r"(?!\w)", " # ", taken)
+            taken = rx.sub(" # ", taken)
     return found
 
 
@@ -141,12 +145,12 @@ _UNITS = {"zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six"
           "seventeen": 17, "eighteen": 18, "nineteen": 19, "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50,
           "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90}
 _MULT = {"hundred": 100, "thousand": 1000, "lakh": 100000, "lakhs": 100000, "million": 10**6, "crore": 10**7,
-         "crores": 10**7, "billion": 10**9, "k": 1000}
+         "crores": 10**7, "billion": 10**9, "k": 1000, "हजार": 1000, "लाख": 10**5, "करोड": 10**7, "अर्ब": 10**9}
 _WORD_NUM = re.compile(r"\b(?:(?:%s)(?:[\s-]+(?:and\s+)?)?)+\b" % "|".join(sorted([*_UNITS, *[m for m in _MULT if m != "k"]],
                                                                                  key=len, reverse=True)), re.I)
 _DIGIT_NUM = re.compile(
     r"(?<![\w.,])(?:[$₹€£]|Rs\.?\s?|NPR\s?|USD\s?)?(?P<n>\d{1,3}(?:,\d{2,3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
-    r"(?:\s?(?P<m>million|billion|thousand|lakhs?|crores?|k)\b)?(?P<pct>\s?%)?", re.I)
+    r"(?:\s?(?P<m>million|billion|thousand|lakhs?|crores?|k|हजार|लाख|करोड|अर्ब)(?![A-Za-z]))?(?P<pct>\s?%)?", re.I)
 _YEAR = range(1900, 2101)
 
 
@@ -386,6 +390,8 @@ class Corpus:
         self.quotes = [q for f in facts for q in f["quotes"]]
         self.times = [t for f in facts for t in f["times"]]
         self.dates = event_dates(self.texts)
+        letters = [ch for ch in " ".join(self.texts) if ch.isalpha()]
+        self.nepali = bool(letters) and sum(1 for ch in letters if _is_dev(ch)) / len(letters) >= 0.3   # Nepali-language sources
 
 
 def corpus_for_sources(sources: List[Dict[str, Any]], extra: Iterable[str] = (), exempt: str = "") -> Corpus:
@@ -516,13 +522,18 @@ def check_fields(fields: Dict[str, Any], c: Corpus, include_dates: bool = True) 
         f = extract_facts(txt)
         for q in f["quotes"]:
             if not _quote_ok(q, c):
-                add("quote", "refuse", where, q, None, f"quote in {where} is not verbatim in the sources: {q[:80]!r}")
+                if c.nepali:   # a translated quote cannot be matched word for word: recorded, owner checks it
+                    add("quote", "translated", where, q, None, f"quote in {where} is translated from a Nepali source: {q[:80]!r}")
+                else:
+                    add("quote", "refuse", where, q, None, f"quote in {where} is not verbatim in the sources: {q[:80]!r}")
         for n in f["names"]:
             verdict, exp = match_name(n, c)
             if verdict != "exact" and where in HEADLINE_FIELDS and all(_has(c.norm, w) for w in normalize(n).split()):
                 verdict, exp = "exact", None   # Title Case headlines: capitalised words that all occur in the sources
             if verdict == "variant":
                 add("name", "variant", where, n, exp, f"name {n!r} in {where} is spelled differently in the sources ({exp!r})")
+            elif c.nepali and verdict in ("similar", "missing"):   # transliterated from Devanagari: cannot be matched
+                add("name", "translated", where, n, None, f"name {n!r} in {where} is transliterated from a Nepali source: check the spelling")
             elif verdict == "similar":
                 add("name", "refuse", where, n, exp, f"name {n!r} in {where} is not in the sources (the sources have {exp!r}: "
                     f"possibly a different person, not auto-corrected)")
@@ -531,7 +542,7 @@ def check_fields(fields: Dict[str, Any], c: Corpus, include_dates: bool = True) 
         for canon, alias in dict.fromkeys(find_places(txt)):
             if canon not in c.places:
                 add("place", "refuse", where, alias, None, f"place {alias!r} in {where} is not in the sources")
-            elif normalize(alias) not in {normalize(x) for x in c.place_spellings.get(canon, [])}:
+            elif not c.nepali and normalize(alias) not in {normalize(x) for x in c.place_spellings.get(canon, [])}:
                 exp = c.place_spellings[canon][0]
                 add("place", "variant", where, alias, exp, f"place {alias!r} in {where} is spelled {exp!r} in the sources")
         for n in f["numbers"]:
@@ -568,7 +579,7 @@ def payload_fields(payload: Dict[str, Any], captions: Iterable[str] = ()) -> Dic
 
 
 def refusal_reason(findings: List[Dict[str, Any]], limit: int = 3) -> Optional[str]:
-    bad = [f for f in findings if f["kind"] != "date"]
+    bad = [f for f in findings if f["kind"] != "date" and f["severity"] != "translated"]
     return ("facts: " + "; ".join(f["message"] for f in bad[:limit])) if bad else None
 
 
@@ -611,7 +622,7 @@ def autofix_variants(draft: Dict[str, Any], findings: List[Dict[str, Any]]) -> L
 
 
 def unresolved(findings: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    return [f for f in findings if f["kind"] != "date" and f.get("status") != "fixed"]
+    return [f for f in findings if f["kind"] != "date" and f.get("status") != "fixed" and f["severity"] != "translated"]
 
 
 # ---- writer facts table ----------------------------------------------------------------------------------------------

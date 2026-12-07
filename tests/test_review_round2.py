@@ -351,7 +351,7 @@ def test_publish_gate_compact_line_missing_links_and_old_disclosure():
     mt = int(c["max_trust_tier"])
     assert publisher.footer_check(c, ok, allow, mt) is None
     one = publisher.build_content("<p>x</p>", [{"url": "https://apnews.com/b", "publisher": "AP", "domain": "apnews.com"}])
-    assert "min_sources" in publisher.footer_check(c, one, allow, mt)
+    assert "required 2" in publisher.footer_check(c, one, allow, mt)
     assert "missing" in publisher.footer_check(c, "<p>x</p>", allow, mt)
     assert "AI disclosure" in publisher.footer_check(c, "<p>x</p>" + OLD_FOOTER, allow, mt)
     evil = ok.replace("kathmandupost.com", "evil.example")

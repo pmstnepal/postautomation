@@ -279,7 +279,8 @@ def test_scout_handles_null_score_and_malformed_topics():
 
 GATHER_TOPIC = {"topic": "T", "focus_keyword": "k", "category": "news", "search_query": "q",
                 "sources": [{"publisher": "Reuters", "domain": "reuters.com", "url": "https://reuters.com/a",
-                             "date": None, "text": "Quake killed 12 people in Kathmandu. Damage reached 900 million dollars."}]}
+                             "date": None, "text": "Quake killed 12 people in Kathmandu. Damage reached 900 million dollars."},
+                            {"publisher": "BBC", "domain": "bbc.com", "url": "https://bbc.com/b", "date": None, "text": "Quake in Kathmandu."}]}
 
 
 class FakeLLM:

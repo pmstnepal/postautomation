@@ -6,3 +6,30 @@ import pytest
 def _no_network_discovery(monkeypatch):
     from pipeline import trend_scout
     monkeypatch.setattr(trend_scout, "discovery_rss", lambda feed, hours, max_items, fetch=None: {"fetched": 0, "in_window": 0, "items": []})
+
+
+# The never-auto term list grew on 2026-12-07 (flood, quake, rescue, fire ...): older fixtures talk about "Kathmandu quake" and
+# "rescue teams", so they run with the previous list unless a test is marked `real_terms` (the new tests use the real config).
+NEW_NEVER_AUTO_TERMS = {"avalanche", "flood", "landslide", "earthquake", "quake", "missing", "detained", "fire", "wildfire", "blaze",
+                        "collapse", "rescue", "stranded", "evacuat", "storm", "drown", "stampede", "explosion",
+                        "बाढी", "पहिरो", "भूकम्प", "हिमपहिरो", "बेपत्ता", "आगलागी", "उद्धार", "हिरासत"}
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "real_terms: run with the full never_auto_terms list")
+
+
+@pytest.fixture(autouse=True)
+def _legacy_never_auto_terms(request, monkeypatch):
+    if request.node.get_closest_marker("real_terms"):
+        return
+    from pipeline import config as cfgmod
+    real = cfgmod.load_config
+
+    def wrapped(*a, **k):
+        c = real(*a, **k)
+        rv = c.get("review") or {}
+        if rv.get("never_auto_terms"):
+            rv["never_auto_terms"] = [t for t in rv["never_auto_terms"] if t not in NEW_NEVER_AUTO_TERMS]
+        return c
+    monkeypatch.setattr(cfgmod, "load_config", wrapped)

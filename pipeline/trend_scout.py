@@ -28,13 +28,14 @@ SCOUT_SCHEMA = {
                     "tags": {"type": "array", "items": {"type": "string"}},
                     "category": {"type": "string"},
                     "category_fit": {"type": "number"},
+                    "topic_class": {"type": "string"},
                     "source_indexes": {"type": "array", "items": {"type": "integer"}},
                     "score": {"type": "number"},
                     "youtube_video_id": {"type": ["string", "null"]},
                     "reason": {"type": ["string", "null"]},
                 },
                 "required": ["topic", "search_query", "focus_keyword", "tags", "category", "category_fit",
-                             "source_indexes", "score", "youtube_video_id", "reason"],
+                             "topic_class", "source_indexes", "score", "youtube_video_id", "reason"],
                 "additionalProperties": False,
             },
         }
@@ -46,8 +47,8 @@ SCOUT_SCHEMA = {
 
 # ---- candidate sources ----------------------------------------------------
 
-SCOUT_KEYS = ("topic", "search_query", "focus_keyword", "tags", "category", "category_fit", "score", "youtube_video_id",
-              "reason", "source_indexes")
+SCOUT_KEYS = ("topic", "search_query", "focus_keyword", "tags", "category", "category_fit", "topic_class", "score",
+              "youtube_video_id", "reason", "source_indexes")
 REPLACEMENT_FACTOR = 3   # with per-category counts the scout returns up to 3 x N ranked candidates per category
 
 
@@ -390,6 +391,9 @@ def score_candidates(llm, cfg: Dict[str, Any], candidates: List[Dict[str, Any]],
         f"[lang=ne] are Nepali: write topic, search_query and focus_keyword in ENGLISH. Give source_indexes = the numbers of "
         f"the candidate lines that mention the topic. [hint=...] is a weak category hint; category_fit decides. Prefer topics "
         f"that have a [link already trusted] item.\n"
+        f"topic_class (one word): community, culture, diaspora, events, official (soft news) or politics, crime, disaster, "
+        f"accident, health, deaths (hard news) or other. Classify EVERY topic by what it is really about, in every category "
+        f"(a sports avalanche is disaster, a celebrity death is deaths, a cricketer's arrest is crime); 'other' only when none applies.\n"
         f"RELEVANCE (strict): every topic must be about Nepal, Nepali people (including the diaspora) or Nepali works. Reject "
         f"Indian/Tamil/Telugu/Bollywood/Hollywood items unless a Nepali person or work is central ('Kollywood' alone is Tamil "
         f"cinema). Put 'Nepal' or 'Nepali' in the topic and search_query when it is true.\n"

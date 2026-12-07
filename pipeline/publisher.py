@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
-from . import core_facts, freshness, nepali_dates
+from . import core_facts, freshness, nepali_dates, source_policy
 import bleach
 import requests
 from bs4 import BeautifulSoup
@@ -488,7 +488,8 @@ def figures_check(content: str, hosts) -> Optional[str]:
 
 
 def footer_check(cfg, content: str, allow, max_tier: int, media: Optional[Dict[str, Any]] = None,
-                 basis: Optional[str] = None, brief_links: Optional[List[str]] = None) -> Optional[str]:
+                 basis: Optional[str] = None, brief_links: Optional[List[str]] = None, category: Optional[str] = None,
+                 need: Optional[int] = None) -> Optional[str]:
     """pmst-sources compact line with >= min_sources independent allowlisted links (+ the photo credit when the image
     needs one); an old-style AI-disclosure footer is refused (regression guard)."""
     from .common import allow_lookup
@@ -519,15 +520,20 @@ def footer_check(cfg, content: str, allow, max_tier: int, media: Optional[Dict[s
     doms, bad = set(), []
     links, _credit = parse_line(line)
     for href, _label in links:
-        m = allow_lookup(href, allow)
-        if m is None or m[1] > max_tier:
+        if category is not None:   # per-category policy (entertainment tier 3, sports official bodies)
+            ok = source_policy.evidence_tier(href, cfg, category, allow) is not None
+        else:
+            m = allow_lookup(href, allow)
+            ok = m is not None and m[1] <= max_tier
+        if not ok:
             bad.append(href)
         else:
             doms.add(registrable_domain(href))
     if bad:
         return f"pmst-sources line links not on the allowlist: {bad[:2]}"
-    if len(doms) < int(cfg["min_sources"]):
-        return f"pmst-sources line has {len(doms)} independent allowlisted link(s) < min_sources {cfg['min_sources']}"
+    need = int(cfg["min_sources"]) if need is None else int(need)
+    if len(doms) < need:
+        return f"pmst-sources line has {len(doms)} independent allowlisted link(s) < required {need}"
     if media and media.get("image_credit") and "Photo" not in line.get_text(" "):
         return "photo credit missing from the pmst-sources line"
     return None
@@ -549,13 +555,15 @@ def gate_check(cfg: Dict[str, Any], article: Dict[str, Any], decisions: Dict[str
         if not sources or sources[0].get("kind") != "brief_notes":
             return "original story without the owner's notes as source 0"
     else:
-        bad = [s.get("domain") for s in sources
-               if (m := allow_lookup(s.get("url") or s.get("domain") or "", allow)) is None or m[1] > max_tier]
+        cat = topic.get("category")
+        tiered = [dict(s, tier=source_policy.evidence_tier(s.get("url") or s.get("domain") or "", cfg, cat, allow)) for s in sources]
+        bad = [s.get("domain") for s in tiered if s["tier"] is None]
         if bad:
-            return f"sources not on the allowlist: {sorted(set(map(str, bad)))}"
+            return f"sources not on the allowlist for {cat}: {sorted(set(map(str, bad)))}"
         groups = min(len({s.get("domain") for s in sources}), int(topic.get("independent_groups", len(sources))))
-        if groups < int(cfg["min_sources"]):
-            return f"{groups} independent syndication group(s) < min_sources {cfg['min_sources']}"
+        need_src, rule = source_policy.required(cfg, topic, tiered)
+        if groups < need_src:
+            return f"{groups} independent syndication group(s) < required {need_src} ({rule})"
     v = article.get("verification")
     if not v or not v.get("claims_verified") or v.get("follow_up_rejected"):
         return "verifier result missing or not passed"
@@ -563,7 +571,8 @@ def gate_check(cfg: Dict[str, Any], article: Dict[str, Any], decisions: Dict[str
     if dp:
         return "date: " + "; ".join(nepali_dates.describe_problem(p) for p in dp[:3])
     content = payload.get("content") or ""
-    why = footer_check(cfg, content, allow, max_tier, media, basis, [s["url"] for s in sources if s.get("from_brief")])
+    why = footer_check(cfg, content, allow, max_tier, media, basis, [s["url"] for s in sources if s.get("from_brief")],
+                       topic.get("category") if basis != "original" else None, need_src if basis != "original" else None)
     if why:
         return why
     why = figures_check(content, cdn_hosts(cfg))

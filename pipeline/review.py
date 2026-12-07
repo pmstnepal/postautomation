@@ -35,8 +35,9 @@ from bs4 import BeautifulSoup
 from api_integration.pmst_api import ArticleApiError, ArticleNotFound, ContentChangedError
 from . import config as cfgmod
 from . import brief as briefmod
+from . import source_policy
 from . import core_facts, freshness, nepali_dates, publisher, source_gatherer, syndication
-from .common import (CredentialsError, allow_lookup, escape_text, host_of, prompt_tag, redact_url,
+from .common import (CredentialsError, has_never_term, allow_lookup, escape_text, host_of, prompt_tag, redact_url,
                      registrable_domain, reviewer_credentials)
 from .llm import BudgetExceeded, LLM, load_prompt
 
@@ -65,7 +66,7 @@ BOT_SCHEMA = {
             "supporting_source_idx": {"type": "array", "items": {"type": "integer"}},
             "note": {"type": "string"}},
             "required": ["sentence", "verdict", "supporting_source_idx", "note"], "additionalProperties": False}},
-        "topic_class": {"type": "string", "enum": ["politics", "crime", "health", "deaths", "none"]},
+        "topic_class": {"type": "string", "enum": ["politics", "crime", "health", "deaths", "disaster", "accident", "none"]},
         "flags": {"type": "array", "items": {"type": "string"}},
     },
     "required": ["claims", "topic_class", "flags"], "additionalProperties": False,
@@ -78,7 +79,7 @@ HUMAN_CLAIMS_SCHEMA = {
             "importance": {"type": "string", "enum": ["key", "minor"]}},
             "required": ["claim", "quote", "importance"], "additionalProperties": False}},
         "search_query": {"type": "string"},
-        "topic_class": {"type": "string", "enum": ["politics", "crime", "health", "deaths", "none"]},
+        "topic_class": {"type": "string", "enum": ["politics", "crime", "health", "deaths", "disaster", "accident", "none"]},
         "flags": {"type": "array", "items": {"type": "string"}},
     },
     "required": ["claims", "search_query", "topic_class", "flags"], "additionalProperties": False,
@@ -205,13 +206,7 @@ _NE_SUFFIX = ("(?:हरू(?:ले|को|मा|लाई)?|ले|को|क
 
 
 def _has_never_term(text: str, term: str) -> bool:
-    """Never-auto matcher. English: case-insensitive match on word STARTS (stems: 'kill' hits killed/killing).
-    Devanagari: whole word (combining marks count as word characters) with common Nepali postpositions/plural."""
-    text = unicodedata.normalize("NFC", text or "")
-    term = unicodedata.normalize("NFC", term)
-    if re.search(f"[{_DEV}]", term):
-        return re.search(f"(?<![\\w{_DEV}])" + re.escape(term) + _NE_SUFFIX + f"(?![\\w{_DEV}])", text) is not None
-    return re.search(r"(?<!\w)" + re.escape(term), text, re.I) is not None
+    return has_never_term(text, term)
 
 
 def full_text(art: Dict[str, Any]) -> str:
@@ -624,14 +619,14 @@ class _HistCtx:
 
 # ---- bot: sources + claims ---------------------------------------------------------------------------------
 
-def load_footer_sources(env: ReviewEnv, foot: Dict[str, Any]) -> List[Dict[str, Any]]:
+def load_footer_sources(env: ReviewEnv, foot: Dict[str, Any], category: Optional[str] = None) -> List[Dict[str, Any]]:
     cfg = env.cfg
     out = []
     for s in foot["sources"]:
         url = s["url"]
-        m = allow_lookup(url, env.allow)
-        rec = {"url": url, "label": s["label"], "domain": registrable_domain(url), "tier": m[1] if m else None,
-               "allowlisted": bool(m and m[1] <= int(cfg["max_trust_tier"])), "loaded": False, "error": None}
+        tier = source_policy.evidence_tier(url, cfg, category, env.allow)   # per-category lists (entertainment tier 3, sports official)
+        rec = {"url": url, "label": s["label"], "domain": registrable_domain(url), "tier": tier,
+               "allowlisted": tier is not None, "loaded": False, "error": None}
         if rec["allowlisted"]:
             try:
                 final, html = env.fetch(url)
@@ -648,14 +643,17 @@ def load_footer_sources(env: ReviewEnv, foot: Dict[str, Any]) -> List[Dict[str, 
     return out
 
 
-def sources_gate(env: ReviewEnv, srcs: List[Dict[str, Any]]) -> Dict[str, Any]:
+def sources_gate(env: ReviewEnv, srcs: List[Dict[str, Any]], art: Optional[Dict[str, Any]] = None,
+                 hard: Optional[bool] = None) -> Dict[str, Any]:
     bad = [f"{s['domain']}: {s['error']}" for s in srcs if not s["loaded"]]
     good = [s for s in srcs if s["loaded"]]
     groups = syndication.group_sources(good) if good else []
     n = len({g["kept"]["domain"] for g in groups})
-    need = int(env.cfg["min_sources"])
+    topic = {"category": (art or {}).get("category"), "topic": (art or {}).get("title") or "",
+             "search_query": (art or {}).get("seoFocusKeyword") or ""}
+    need, rule = source_policy.required(env.cfg, topic, good, hard)   # same per-category policy as the pipeline
     ok = n >= need and not bad
-    return gate("sources", ok, f"{n} independent loaded allowlisted source(s) (need {need})"
+    return gate("sources", ok, f"{n} independent loaded allowlisted source(s) (need {need}: {rule})"
                 + (f"; failing: {bad}" if bad else ""))
 
 
@@ -718,7 +716,7 @@ def facts_check(env: ReviewEnv, art: Dict[str, Any], srcs: List[Dict[str, Any]])
 
 def facts_gate(findings: List[Dict[str, Any]], kind: str) -> Dict[str, Any]:
     if kind == "bot":
-        bad = [f for f in findings if f["kind"] != "date"]
+        bad = [f for f in findings if f["kind"] != "date" and f["severity"] != "translated"]
         if not bad:
             return gate("facts", True, "names, places, numbers, quotes and times match the sources")
         return gate("facts", False, "; ".join(f["message"] for f in bad[:3])[:400], fixable=all(fact_fixable(f) for f in bad))
@@ -866,8 +864,10 @@ def human_model_check(env: ReviewEnv, art: Dict[str, Any]) -> Dict[str, Any]:
     if out["search_query"]:
         gcfg = dict(cfg, min_sources=1, max_sources_per_topic=3, recency_hours=int(env.rv["corroboration_recency_hours"]))
         try:
-            got = source_gatherer.gather_topic({"search_query": out["search_query"]}, gcfg, env.allow, fetch=env.fetch,
-                                               news_search=env.news_search)
+            cls = out.get("topic_class", "none")
+            ptopic = {"search_query": out["search_query"], "category": art.get("category"), "topic": art.get("title") or "",
+                      "topic_class": "community" if cls in ("none", "", None) else cls}   # same per-category minimum as the pipeline
+            got = source_gatherer.gather_topic(ptopic, gcfg, env.allow, fetch=env.fetch, news_search=env.news_search)
             sources = (got or {}).get("sources", [])
         except Exception as ex:
             out["search_error"] = f"{type(ex).__name__}: {redact_url(str(ex))}"[:160]
@@ -1195,7 +1195,7 @@ def record_review(env: ReviewEnv, aid: str, rep: Dict[str, Any]) -> None:
 
 # ---- owner buckets (owner rule 2026-12-07: all checks pass -> no approval loop; doubt but worth publishing -> keep it) ----
 
-SENSITIVE_GATES = {"never_auto_keywords", "never_auto_topic"}
+SENSITIVE_GATES = {"never_auto_keywords", "never_auto_topic", "owner_check_names"}   # last: names/quotes translated from a Nepali source
 HARD_GATES = {"copying", "image_credit", "dates", "facts", "freshness", "sources", "sources_footer", "original_footer", "original_images", "brief_record",
               "category", "banned_terms", "flag_marker", "footer_format"}
 NEXT_STEP_NOT_RECOMMENDED = "edit it on the site, or delete it"
@@ -1205,13 +1205,17 @@ def _gate_line(g: Dict[str, Any]) -> str:
     return f"{g['name']}: {str(g['detail'])[:160]}"
 
 
+def _lead(sens: List[Dict[str, Any]]) -> str:
+    return "Sensitive topic" if any(g["name"] != "owner_check_names" for g in sens) or not sens else "Needs your check"
+
+
 def bucket_for(env: ReviewEnv, rep: Dict[str, Any]) -> Tuple[Optional[str], str]:
     """-> (bucket, owner_reason). A never-auto (sensitive) topic ALWAYS leads the reason, whatever else is wrong too."""
     bucket, reason = _bucket_core(env, rep)
     sens = [g for g in (rep.get("gates") or []) if not g["ok"] and g["name"] in SENSITIVE_GATES]
-    if sens and bucket in OWNER_BUCKETS + ("hold",) and not reason.startswith("Sensitive topic"):
+    if sens and bucket in OWNER_BUCKETS + ("hold",) and not reason.startswith(("Sensitive topic", "Needs your check")):
         detail = "; ".join(dict.fromkeys(str(g["detail"])[:120] for g in sens))
-        reason = f"Sensitive topic ({detail}) - needs your approval; also: {reason}"
+        reason = f"{_lead(sens)} ({detail}) - needs your approval; also: {reason}"
     return bucket, reason
 
 
@@ -1260,16 +1264,16 @@ def _bucket_core(env: ReviewEnv, rep: Dict[str, Any]) -> Tuple[Optional[str], st
     sens_gates = [g for g in bad if g["name"] in SENSITIVE_GATES]
     if rep.get("no_publish") and kind == "bot" and rep.get("no_publish_ok"):   # check passed AND the fix step really finished
         txt = "; ".join(dict.fromkeys(str(g["detail"])[:140] for g in sens_gates)) or why
-        return "awaiting_owner", f"Sensitive topic ({txt}) - needs your approval. Independent check: {check_line(rep)}"
+        return "awaiting_owner", f"{_lead(sens_gates)} ({txt}) - needs your approval. Independent check: {check_line(rep)}"
     sensitive_only = bool(names) and names <= SENSITIVE_GATES
     sens_text = "; ".join(dict.fromkeys(str(g["detail"])[:140] for g in sens_gates)) or why
     if kind == "human":
-        return ("awaiting_owner", f"Sensitive topic ({sens_text}) - needs your approval. Check: the facts and wording.") \
+        return ("awaiting_owner", f"{_lead(sens_gates)} ({sens_text}) - needs your approval. Check: the facts and wording.") \
             if sensitive_only else ("hold", why)
     if why.startswith("gates failed after fix"):
         return "not_recommended", f"failed after the fix: {why}. Next: {NEXT_STEP_NOT_RECOMMENDED}."
     if sensitive_only and not rep.get("no_publish"):
-        return "awaiting_owner", f"Sensitive topic ({sens_text}) - needs your approval. Check: the facts and wording before approving."
+        return "awaiting_owner", f"{_lead(sens_gates)} ({sens_text}) - needs your approval. Check: the facts and wording before approving."
     claims = [c for c in (rep.get("model") or {}).get("claims", [])]
     contradicted = [c for c in claims if c.get("verdict") == "contradicted"]
     hard = [g for g in bad if g["name"] in HARD_GATES]
@@ -1459,6 +1463,10 @@ def _evaluate(env: ReviewEnv, art: Dict[str, Any], kind: str, rep: Dict[str, Any
         env.original_ids.add(str(art.get("id")))
         rep.update(basis="original", brief_id=orig_rec.get("brief_id"))
     gates += deterministic_gates(env, art, kind)
+    if kind == "bot":   # the pipeline's own classification (every category) is a never-auto signal too
+        rec_h = orig_rec or pipeline_record(env, art)
+        if rec_h and rec_h.get("hard_news"):
+            gates.append(gate("never_auto_topic", False, f"the pipeline classified this as hard news ({rec_h.get('topic_class') or 'never-auto term'})"))
     date_probs: List[Dict[str, Any]] = []
     if kind == "human":
         dg, date_probs = dates_gate(art, kind, [])
@@ -1478,8 +1486,8 @@ def _evaluate(env: ReviewEnv, art: Dict[str, Any], kind: str, rep: Dict[str, Any
                 if brief_obj is not None and bg["ok"]:
                     gates += original_gates(env, art, brief_obj, [x["url"] for x in srcs if x.get("from_brief")])
             else:
-                srcs = load_footer_sources(env, parse_footer(art.get("content") or ""))
-                gates.append(sources_gate(env, srcs))
+                srcs = load_footer_sources(env, parse_footer(art.get("content") or ""), art.get("category"))
+                gates.append(sources_gate(env, srcs, art, any(not g["ok"] and g["name"] in SENSITIVE_GATES for g in gates) or None))
             rep["_src_texts"] = nepali_dates.source_texts([x for x in srcs if x.get("loaded")])
             dg, date_probs = dates_gate(art, kind, rep["_src_texts"])
             gates.append(dg)
@@ -1494,6 +1502,10 @@ def _evaluate(env: ReviewEnv, art: Dict[str, Any], kind: str, rep: Dict[str, Any
                         chk = dict(art, content=nc)
                 ff = facts_check(env, chk, srcs)
                 gates.append(facts_gate(ff, kind))
+                tr_ = [f for f in ff if f["severity"] == "translated"]
+                if tr_:   # Nepali-language source: names/quotes are translations, not checkable -> the owner confirms them
+                    gates.append(gate("owner_check_names", False, "names/quotes translated from a Nepali source: "
+                                      + "; ".join(f["found"][:40] for f in tr_[:4])))
                 rep["fact_findings"] = ff
                 rep["_fact_srcs"] = srcs
         else:

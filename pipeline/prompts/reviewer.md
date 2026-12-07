@@ -10,7 +10,8 @@ the evidence. Always answer with the JSON object the schema asks for, nothing el
 
 `topic_class` is the main topic of the article: politics (elections, parties, government policy fights, ministers
 acting politically), crime (arrests, offences, courts, violence), health (disease, treatment, medical advice,
-outbreaks), deaths (deaths, obituaries, funerals, fatal accidents), or none. Pick `none` only when clearly none apply.
+outbreaks), deaths (deaths, obituaries, funerals), disaster (floods, landslides, avalanches, earthquakes, fires, storms,
+missing or stranded people, rescues), accident (crashes, collapses, injuries), or none. Pick `none` only when clearly none apply.
 
 ## MODE: bot_claims
 
