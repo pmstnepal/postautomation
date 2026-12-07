@@ -139,9 +139,9 @@ def test_category_terms_only_for_requested_categories_and_capped(monkeypatch):
 
 def test_candidate_hint_and_default_terms_present():
     c = cfg()
-    assert c["max_queries_per_category"] == 8 and c["discovery_enabled"] is True and c["max_candidates"] == 80
+    assert c["max_queries_per_category"] == 8 and c["discovery_enabled"] is True and c["max_candidates"] == 100
     assert "Nepali concert USA" in c["category_search_terms"]["entertainment"] and "Nepal TPS" in c["category_search_terms"]["nepal-news"]
-    assert len(c["discovery_feeds"]) == 10 and {f["lang"] for f in c["discovery_feeds"]} == {"ne", "en"}
+    assert len(c["discovery_feeds"]) == 23 and {f["lang"] for f in c["discovery_feeds"]} == {"ne", "en"}
 
 
 # ---- trust policy is locked ----------------------------------------------------------------------------------------------------------

@@ -284,6 +284,7 @@ def collect_candidates(cfg: Dict[str, Any], youtube_api_key: Optional[str] = Non
                 fail(f"News RSS {kw!r} {ed}", e)
 
     disc_items: List[Dict[str, Any]] = []
+    per_feed: List[List[Dict[str, Any]]] = []
     if cfg.get("discovery_enabled", True):
         feed_errors = []
         feeds = cfg.get("discovery_feeds") or []
@@ -292,11 +293,12 @@ def collect_candidates(cfg: Dict[str, Any], youtube_api_key: Optional[str] = Non
                 got = discovery_rss(f, int(cfg["recency_hours"]), int(cfg.get("discovery_max_items_per_feed", 6)), fetch)
                 counts[f"discovery:{feed_host(f['url'])}"] = {"fetched": got["fetched"], "in_window": got["in_window"],
                                                               "used": len(got["items"])}
-                disc_items += got["items"]
+                per_feed.append(got["items"])
             except Exception as e:   # one broken feed never fails the run
                 msg = f"{type(e).__name__}: {redact_url(str(e))}"[:200]
                 log.warning("discovery feed %s failed: %s", f.get("url"), msg)
                 feed_errors.append({"feed": f.get("url"), "error": msg})
+        disc_items = interleave(per_feed)   # round-robin across feeds: 23 feeds must not starve each other at the cap
         try:   # items whose own link is already on the allowlist first: that link seeds source #1 in gather
             from .source_gatherer import build_allowlist, tier_for
             allow = build_allowlist(cfg)
@@ -333,7 +335,7 @@ def collect_candidates(cfg: Dict[str, Any], youtube_api_key: Optional[str] = Non
     if not (yt.get("enabled") and youtube_api_key):
         counts["youtube"] = {"skipped": "disabled" if not yt.get("enabled") else "no_api_key"}
     cap = max(1, int(cfg["max_candidates"]) // 3)
-    disc_cap = max(cap, int(cfg["max_candidates"]) // 2)
+    disc_cap = max(cap, int(int(cfg["max_candidates"]) * 0.6))
     d = disc_items[:disc_cap]
     # discovery gets two slots per round (Nepali sites are Nepal by source and are what the owner's readers talk about)
     merged = interleave([trends[:cap], news[:cap], *[v[:cap] for v in cat_news.values()], d[0::2], d[1::2], yt_cands[:cap]])

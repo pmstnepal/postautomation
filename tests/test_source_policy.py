@@ -18,6 +18,8 @@ def cfg(**o):
 
 C = cfg()
 ALLOW = sg.build_allowlist(C)
+FILM_PORTALS = ["thuloparda.com", "artistkhabar.com", "abfilmy.com", "cinepati.com", "lensnepal.com", "thefilmnepal.com", "thecinemanepal.com",
+                "nepalfilminsider.com", "filmykhabar.com", "cinepatra.com", "merofilm.com", "cinemaghar.com"]
 
 
 def src(url, tier, text="story text", **kw):
@@ -241,7 +243,7 @@ def test_policy_config_lock():
     s = C["source_policy"]
     assert s["entertainment"]["min_sources"] == 1 and s["sports"]["min_sources"] == 1
     assert s["nepal_news_soft"]["min_sources"] == 1 and s["nepal_news_hard"]["min_sources"] == 2 and s["entertainment_tier"] == 3
-    assert [e["domain"] for e in s["entertainment_sources"]] == ["onlinekhabar.com", "ratopati.com", "setopati.com"]
+    assert [e["domain"] for e in s["entertainment_sources"]] == ["onlinekhabar.com", "ratopati.com", "setopati.com", *FILM_PORTALS]
     assert s["sports_official_sources"] == ["icc-cricket.com", "cricketnepal.org.np", "the-anfa.com"]
     assert C["min_sources"] == 2 and C["max_trust_tier"] == 2
     assert "ratopati.com" not in C["source_allowlist"] and "setopati.com" not in C["source_allowlist"]      # tier 3 is NOT the allowlist

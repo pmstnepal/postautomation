@@ -36,6 +36,24 @@ publisher_names:
   english.ratopati.com: "Ratopati English"
   nepalitimes.com: "Nepali Times"
   nepallivetoday.com: "Nepal Live Today"
+  thuloparda.com: "Thuloparda"
+  artistkhabar.com: "Artist Khabar"
+  abfilmy.com: "AB Filmy"
+  cinepati.com: "Cinepati"
+  lensnepal.com: "Lens Nepal"
+  thefilmnepal.com: "The Film Nepal"
+  thecinemanepal.com: "The Cinema Nepal"
+  nepalfilminsider.com: "Nepal Film Insider"
+  filmykhabar.com: "FilmyKhabar"
+  cinepatra.com: "Cinepatra"
+  merofilm.com: "Mero Film"
+  cinemaghar.com: "Cinemaghar"
+  khabarhub.com: "Khabarhub"
+  himalpress.com: "Himal Press"
+  nepalsamaya.com: "Nepal Samaya"
+  annapurnapost.com: "Annapurna Post"
+  gorkhapatraonline.com: "Gorkhapatra"
+  nepalpress.com: "Nepal Press"
 # domain -> trust tier (1 best). The ONLY trust source for the pipeline (owner decision 2026-12-06):
 # config/sources.json is legacy-scraper CSS selectors only and is NOT merged. Profiles may override entries.
 source_allowlist:
@@ -99,6 +117,22 @@ source_policy:
     # ratopati story URLs carry no section (/story/<id>/...), so only explicit section paths qualify (owner: verify/extend)
     - {domain: ratopati.com, paths: ["/entertainment", "/kala", "/cinema", "/category/entertainment"]}
     - {domain: setopati.com, paths: ["/kala", "/entertainment"]}
+    # Owner decision 2026-12-07: Nepali film / entertainment portals, whole host (they are entertainment-only), EXACT host (+ www).
+    # Tier 3 = entertainment only; never counts for news or sports. Relevance gate, core facts and all date checks still apply.
+    - {domain: thuloparda.com}
+    - {domain: artistkhabar.com}
+    - {domain: abfilmy.com}
+    - {domain: cinepati.com}
+    - {domain: lensnepal.com}                  # /feed returns 200 with 0 items: tier 3 only, no discovery feed
+    - {domain: thefilmnepal.com}               # English; no RSS found (probed /feed /rss /feed.xml /atom.xml ...)
+    - {domain: thecinemanepal.com}             # English; no RSS found
+    - {domain: nepalfilminsider.com}           # English; no RSS found
+    - {domain: filmykhabar.com}                # blocks automated fetch (HTTP 406): harmless, fetches will fail
+    - {domain: cinepatra.com}                  # blocks automated fetch (HTTP 403)
+    - {domain: merofilm.com}                   # blocks automated fetch (Cloudflare 403)
+    - {domain: cinemaghar.com}                 # blocks automated fetch (HTTP 406)
+    # General portals (khabarhub, himalpress, nepalsamaya, nepalpress, annapurnapost, gorkhapatraonline) are NOT listed here: their story
+    # URLs carry no section path (/2026/12/<id>/, /story/<id>, /news/<id>), so only their feeds are used (discovery, never evidence).
   # official bodies / scorecards, sports ONLY (kept conservative; verify and edit)
   sports_official_sources: [icc-cricket.com, cricketnepal.org.np, the-anfa.com]
 max_sources_per_topic: 3
@@ -132,6 +166,20 @@ discovery_feeds:
   - {url: "https://baahrakhari.com/feed", lang: ne, categories: mixed}
   - {url: "https://www.nepalitimes.com/feed", lang: en, categories: mixed}
   - {url: "https://www.nepallivetoday.com/feed", lang: en, categories: mixed}
+  # Owner decision 2026-12-07: film portals (entertainment hint) and more general portals (mixed). Feeds verified 2026-12-07.
+  - {url: "https://www.thuloparda.com/feed", lang: ne, categories: entertainment}
+  - {url: "https://www.artistkhabar.com/feed", lang: ne, categories: entertainment}
+  - {url: "https://www.abfilmy.com/feed", lang: ne, categories: entertainment}
+  - {url: "https://www.cinepati.com/feed", lang: ne, categories: entertainment}
+  - {url: "https://www.khabarhub.com/feed", lang: ne, categories: mixed}
+  - {url: "https://english.khabarhub.com/feed", lang: en, categories: mixed}
+  - {url: "https://www.himalpress.com/feed", lang: ne, categories: mixed}
+  - {url: "https://www.nepalsamaya.com/feed", lang: ne, categories: mixed}
+  - {url: "https://annapurnapost.com/rss", lang: ne, categories: mixed}
+  - {url: "https://annapurnapost.com/rss/entertainment", lang: ne, categories: entertainment}
+  - {url: "https://gorkhapatraonline.com/rss", lang: ne, categories: mixed}
+  - {url: "https://gorkhapatraonline.com/rss/entertainment", lang: ne, categories: entertainment}
+  - {url: "https://nepalpress.com/rss", lang: ne, categories: mixed}
 # extra Google News search terms, used ONLY for categories requested in that run (alongside include_keywords)
 max_queries_per_category: 8
 category_search_terms:
@@ -152,7 +200,7 @@ source_relevance_enabled: true
 source_relevance_min_ratio: 0.5
 category_counts: null          # set by --counts / --categories+--per-category: {category: posts wanted}; scout/gather/publish cap each category
 per_category: null             # set by --per-category: the scout/gatherer aim for N topics per selected category
-max_candidates: 80
+max_candidates: 100
 approval_mode: manual        # manual | auto
 auto_publish_threshold: 85
 experiment_start: null       # ISO date; run exits outside [start, end]
