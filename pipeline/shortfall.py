@@ -35,6 +35,17 @@ def explain_gather(entry: Dict[str, Any], gnews: Optional[Dict[str, Any]] = None
     return "; ".join(parts)
 
 
+BLOCKING_MARK = ("facts:", "unclaimed", "date:", "claim ", "single-source", "follow-up", "contested", "citation", "removed")
+
+
+def split_flags(flags: List[Any]) -> Dict[str, List[str]]:
+    """Blocking reasons first (facts, dates, unsupported/contested claims), advisory notes (audience fit etc.) after."""
+    block, notes = [], []
+    for f in map(str, flags or []):
+        (block if f.lower().startswith(BLOCKING_MARK) else notes).append(f)
+    return {"blocking": block, "notes": notes}
+
+
 def build(requested: Optional[Dict[str, Any]], scout: Dict[str, Any], gather: Dict[str, Any], fresh: Dict[str, Any],
           write: Dict[str, Any], publish: Dict[str, Any]) -> Dict[str, Any]:
     cat_of = {t.get("topic"): t.get("category") for t in scout.get("topics", [])}
@@ -78,7 +89,10 @@ def build(requested: Optional[Dict[str, Any]], scout: Dict[str, Any], gather: Di
             tp = (a.get("topic") or {}).get("topic")
             v = a.get("verification") or {}
             if cat_of.get(tp) == c and v and not v.get("claims_verified"):
-                add(tp, "verify", "the fact check did not pass: " + "; ".join(map(str, v.get("flags", [])[:2])))
+                sf_ = split_flags(v.get("flags", []))
+                why = "; ".join(sf_["blocking"][:2]) or "; ".join(sf_["notes"][:1]) or "claims not all supported"
+                add(tp, "verify", "the fact check did not pass: " + why,
+                    ("advisory notes: " + "; ".join(sf_["notes"][:2])) if sf_["notes"] and sf_["blocking"] else "")
         for r in publish.get("results", []):
             if cat_of.get(r.get("topic")) == c and r.get("result") in ("refused", "skipped"):
                 add(r["topic"], "publish", str(r.get("reason"))[:200])

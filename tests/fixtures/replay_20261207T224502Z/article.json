@@ -1,0 +1,398 @@
+{
+ "topic": {
+  "topic": "Nepali Films Pulled From Theaters Amid Show Disputes",
+  "search_query": "Nepali films pulled theaters show disputes",
+  "focus_keyword": "Nepali films theaters show dispute",
+  "tags": [
+   "Nepali cinema",
+   "box office",
+   "film industry",
+   "theaters"
+  ],
+  "category": "entertainment",
+  "category_fit": 0.8,
+  "topic_class": "culture",
+  "score": 62.0,
+  "reason": "Nepali film industry news relevant to diaspora entertainment interest; sourced from a single Google News item.",
+  "discovered_via": [],
+  "discovery_links": [],
+  "sources": [
+   {
+    "url": "https://english.ratopati.com/story/89483/the-trend-of-postponing-the-release-of-films-within-a-few-days-of-their-release",
+    "domain": "ratopati.com",
+    "title": "Nepali Films Pulled From Theaters Amidst Show Disputes",
+    "publisher": "Rato_pati",
+    "date": "2026-12-04",
+    "author": "Kuber Giri December",
+    "image": "https://npcdn.ratopati.com/media/news/m_7XMCQqzRbV.webp",
+    "text": "Nepali Films Pulled From Theaters Amidst Show Disputes\nThe film ‘Sarathi’ was withdrawn from theaters on its fifth day of release, Wednesday. The film, starring well-known actors Uttam Pradhan and Niruta Singh, was pulled due to not receiving showtimes and the showtimes it did receive being at inconvenient times.\nFilm presenter Tara Thapa ‘Kimve’ issued a statement alleging that the film did not receive adequate showtimes, that the theater management was uncooperative, and that the available showtimes were not convenient for the audience. Although the statement claimed that the audience faced difficulties due to showtimes not being determined with audience convenience and comfort in mind, the underlying reality is understood to be the film's weak business and lack of audience.\n‘Sarathi’, withdrawn a few days after its release, is not the first such film. Three films released simultaneously on February 1 last year – ‘Bigul’, ‘Shree Bukuro’, and ‘Shivansh’ – all suspended their screenings five days after release. At that time, the films were withdrawn with the announcement of a later re-release, citing the election atmosphere on February 20, which had fully captured the audience's attention towards politics.\nHowever, only ‘Bigul’ returned to theaters among them, while the other two films have not yet been re-released. Similarly, the film ‘Radha’ also held a press conference, alleging injustice in show allocation by theaters and stopped its screening. The film, which received 45 shows on its first day and 50 shows on its second day, Saturday, complained about not receiving more shows afterward. The blame for the lack of shows was placed on the theaters.\nThe film ‘Sano Sansar’ was also withdrawn from theaters six days after its release by producers Arjun Kumar and Madhav Wagle through a joint statement, citing continuous rain, floods, and landslides, with the intention of re-releasing it in a conducive environment. However, even upon re-release, the film could not achieve the expected business.\nIn the Nepali film industry, the trend of withdrawing films from theaters within four to five days of their release and blaming cinema halls for it has been rapidly increasing. Most of these accusations are directed at QFX Cinemas, Nepal's largest multiplex chain, for not providing showtimes.\nTripti Giri, General Manager of QFX Cinemas, however, states that the business reality is entirely different from the producers' allegations. She claims that the showtimes for ‘Sarathi’ were reduced due to a lack of audience.\n“Although theaters generally coordinate only through distributors, the ‘Sarathi’ team also came to meet us directly,” Giri said. “After noticing a lack of audience in the given showtimes, a couple of shows, including evening ones, were arranged through mutual understanding with the film team.”\nShe further explained that QFX had to refund some ticket amounts because the producers themselves withdrew the film on Wednesday, even though selective shows were running on Tuesday and some were still scheduled for Wednesday. “There were only five to ten people in the shows they were given. Even if the producers hadn't withdrawn it, the shows would have been automatically canceled due to a lack of audience,” Giri added.\nShe acknowledges that there can be some difference between the expectations of producers and exhibitors, as exhibitors determine initial showtimes based on factors like the film's teaser, trailer, social media reach, audience inquiries, available screens, and the number of competing films. However, she emphasizes that the audience occupancy during the first three to four days after release, especially during the prime weekend slots on Friday, Saturday, and Sunday, determines whether showtimes will decrease or increase.\nSharing the bitter experience of having to cancel shows on Fridays and Saturdays due to zero audience in some instances, Giri said, “No matter how good a film is, if the audience doesn't come to the theater, it’s impossible to sustain the shows; we have many examples where we significantly increased showtimes if the audience grew or reviews were good after three to four days.”\nShe believes that it is easier for producers and directors to blame theaters for not providing shows rather than admitting the film didn't perform well, as producers and actors tend to be more vocal in the media while theater operators speak less.\nShe speculates that blaming “QFX didn’t give shows” has become an easy excuse, and this trend might also be due to past instances where such controversies helped a film gain traction.\nDistributor Karan Shrestha ‘Crazy’ states that it is wrong to say that theaters do not provide shows to good and commercially viable films. He believes that producers, distributors, and theater owners are all in the industry to do business, and he has not encountered any personal prejudice or animosity affecting film business.\n“I don’t think theaters withhold shows from good and commercially viable films,” Shrestha said. “Because removing a business-generating film and replacing it would also be a loss for the theater.”\nCiting examples like ‘Purnabahadur ko Sarangi’, which started with 60 shows and reached 540 shows, and ‘Gauthali’, which went from about a hundred shows to 300 shows, Shrestha said, “Films like ‘Jeri on Top’, ‘Batulo Jun’, ‘Anjila’, among others, also started with few shows and saw their showtimes increase along with their business.”\nShrestha argues that if one can produce an excellent film that satisfies the audience, there is no need to beg or shout for showtimes.\nStating that there is a ‘chain of command’ between producers, distributors, and theater owners for film releases, Shrestha believes that one party cannot ruin a film's showtimes alone.\nAccording to him, the system is such that producers give films to distributors, distributors send them to theaters, and the money earned by theaters reaches the producers through distributors.",
+    "tier": 2
+   }
+  ],
+  "syndication_groups": [],
+  "independent_groups": 1,
+  "fetched_sources": 1,
+  "source_policy_applied": {
+   "category": "entertainment",
+   "rule": "entertainment: 1 trusted or entertainment-tier source",
+   "required": 1,
+   "independent": 1,
+   "single_source": true,
+   "hard": false,
+   "domains": [
+    "ratopati.com"
+   ],
+   "tiers": [
+    2
+   ]
+  }
+ },
+ "draft": {
+  "title": "Nepali Films Pulled From Theaters in Show Disputes",
+  "excerpt": "Several Nepali films have been withdrawn within days of release amid disputes over showtimes. Theater and distribution figures say audience turnout decides show allocation.",
+  "html": "<p>The latest of several Nepali films pulled from theaters amid a show dispute is 'Sarathi', which was withdrawn on its fifth day of release, on Wednesday, according to reports. The film stars Uttam Pradhan and Niruta Singh.</p><p>Film presenter Tara Thapa 'Kimve' issued a statement alleging that the film did not get adequate showtimes, that theater management was uncooperative, and that the available times were inconvenient for audiences. Reports said the underlying reality is understood to be weak business and a lack of audience.</p><h2>Not the first case</h2><p>Three films released together last February 1, 'Bigul', 'Shree Bukuro' and 'Shivansh', suspended screenings five days after release. They cited the election atmosphere on February 20 and announced later re-releases. Only 'Bigul' returned to theaters.</p><p>The film 'Radha' held a press conference alleging unfair show allocation. It got 45 shows on its first day and 50 on its second day, Saturday, and complained about not getting more.</p><p>'Sano Sansar' was withdrawn six days after release by producers Arjun Kumar and Madhav Wagle, who cited continuous rain, floods and landslides. It did not achieve the expected business even after re-release.</p><h2>Theaters push back</h2><p>Most accusations target QFX Cinemas, Nepal's largest multiplex chain. QFX General Manager Tripti Giri said the 'Sarathi' showtimes were reduced for lack of audience. She said QFX had to refund some ticket amounts because producers withdrew the film.</p><blockquote>\"There were only five to ten people in the shows they were given. Even if the producers hadn't withdrawn it, the shows would have been automatically canceled due to a lack of audience,\"</blockquote><p>Giri said first-weekend occupancy determines whether showtimes rise or fall. She also speculated that blaming QFX has become an easy excuse.</p><h2>Distributor's view</h2><p>Distributor Karan Shrestha 'Crazy' said theaters do not withhold shows from good, commercially viable films. He cited 'Purnabahadur ko Sarangi', which started with 60 shows and reached 540, and 'Gauthali', which went from about a hundred shows to 300.</p><p>He described a chain of command from producers to distributors to theaters, and said one party cannot ruin a film's showtimes alone.</p>",
+  "claims": [
+   {
+    "text": "'Sarathi' was withdrawn from theaters on its fifth day of release, on Wednesday.",
+    "source_idx": 0
+   },
+   {
+    "text": "'Sarathi' stars Uttam Pradhan and Niruta Singh.",
+    "source_idx": 0
+   },
+   {
+    "text": "Film presenter Tara Thapa 'Kimve' alleged inadequate showtimes, uncooperative theater management and inconvenient showtimes.",
+    "source_idx": 0
+   },
+   {
+    "text": "The underlying reality is understood to be the film's weak business and lack of audience.",
+    "source_idx": 0
+   },
+   {
+    "text": "'Bigul', 'Shree Bukuro' and 'Shivansh' were released together on February 1 last year and suspended screenings five days after release.",
+    "source_idx": 0
+   },
+   {
+    "text": "The films cited the election atmosphere on February 20 and announced later re-releases.",
+    "source_idx": 0
+   },
+   {
+    "text": "Only 'Bigul' returned to theaters.",
+    "source_idx": 0
+   },
+   {
+    "text": "'Radha' held a press conference alleging unfair show allocation.",
+    "source_idx": 0
+   },
+   {
+    "text": "'Radha' received 45 shows on its first day and 50 shows on its second day, Saturday.",
+    "source_idx": 0
+   },
+   {
+    "text": "'Sano Sansar' was withdrawn six days after release by producers Arjun Kumar and Madhav Wagle, citing continuous rain, floods and landslides.",
+    "source_idx": 0
+   },
+   {
+    "text": "'Sano Sansar' did not achieve the expected business even after re-release.",
+    "source_idx": 0
+   },
+   {
+    "text": "Most accusations are directed at QFX Cinemas, Nepal's largest multiplex chain.",
+    "source_idx": 0
+   },
+   {
+    "text": "QFX General Manager Tripti Giri said 'Sarathi' showtimes were reduced due to a lack of audience.",
+    "source_idx": 0
+   },
+   {
+    "text": "Giri said QFX had to refund some ticket amounts because producers withdrew the film.",
+    "source_idx": 0
+   },
+   {
+    "text": "Giri said: \"There were only five to ten people in the shows they were given. Even if the producers hadn't withdrawn it, the shows would have been automatically canceled due to a lack of audience,\"",
+    "source_idx": 0
+   },
+   {
+    "text": "Giri said audience occupancy in the first three to four days, especially the weekend, determines whether showtimes decrease or increase.",
+    "source_idx": 0
+   },
+   {
+    "text": "Giri speculated that blaming QFX has become an easy excuse.",
+    "source_idx": 0
+   },
+   {
+    "text": "Distributor Karan Shrestha 'Crazy' said theaters do not withhold shows from good and commercially viable films.",
+    "source_idx": 0
+   },
+   {
+    "text": "'Purnabahadur ko Sarangi' started with 60 shows and reached 540 shows.",
+    "source_idx": 0
+   },
+   {
+    "text": "'Gauthali' went from about a hundred shows to 300 shows.",
+    "source_idx": 0
+   },
+   {
+    "text": "Shrestha described a chain of command between producers, distributors and theater owners and said one party cannot ruin a film's showtimes alone.",
+    "source_idx": 0
+   }
+  ],
+  "seo": {
+   "title": "Nepali Films Pulled From Theaters in Show Disputes",
+   "description": "Nepali films pulled from theaters amid show disputes: producers blame showtime allocation while QFX and a distributor point to audience turnout.",
+   "focus_keyword": "Nepali films pulled from theaters",
+   "keywords": [
+    "Sarathi",
+    "QFX Cinemas",
+    "Tripti Giri",
+    "Karan Shrestha",
+    "Nepali film industry",
+    "Nepali movie",
+    "Nepal box office"
+   ]
+  },
+  "tags": [
+   "Sarathi",
+   "QFX Cinemas",
+   "Tripti Giri",
+   "Karan Shrestha",
+   "Nepali film industry",
+   "Nepali movie",
+   "Nepal box office"
+  ],
+  "confidence": 0.85,
+  "problems": [],
+  "language": "en",
+  "seo_retry": "none",
+  "seo_reasons": []
+ },
+ "verification": {
+  "follow_up_rejected": [],
+  "claims": [
+   {
+    "index": 0,
+    "verdict": "supported",
+    "supporting_source_idx": [
+     0
+    ],
+    "note": "Source 0 states Sarathi was withdrawn on its fifth day, on Wednesday."
+   },
+   {
+    "index": 1,
+    "verdict": "supported",
+    "supporting_source_idx": [
+     0
+    ],
+    "note": "Source 0 names Uttam Pradhan and Niruta Singh as the stars."
+   },
+   {
+    "index": 2,
+    "verdict": "supported",
+    "supporting_source_idx": [
+     0
+    ],
+    "note": "Source 0 reports Tara Thapa Kimve's statement on inadequate showtimes, uncooperative management and inconvenient times."
+   },
+   {
+    "index": 3,
+    "verdict": "supported",
+    "supporting_source_idx": [
+     0
+    ],
+    "note": "Source 0 says the underlying reality is understood to be weak business and lack of audience."
+   },
+   {
+    "index": 4,
+    "verdict": "supported",
+    "supporting_source_idx": [
+     0
+    ],
+    "note": "Source 0 says the three films released February 1 last year and all suspended screenings five days after release."
+   },
+   {
+    "index": 5,
+    "verdict": "supported",
+    "supporting_source_idx": [
+     0
+    ],
+    "note": "Source 0 says the films cited the February 20 election atmosphere and announced later re-releases."
+   },
+   {
+    "index": 6,
+    "verdict": "supported",
+    "supporting_source_idx": [
+     0
+    ],
+    "note": "Source 0 says only Bigul returned to theaters."
+   },
+   {
+    "index": 7,
+    "verdict": "supported",
+    "supporting_source_idx": [
+     0
+    ],
+    "note": "Source 0 says Radha held a press conference alleging injustice in show allocation."
+   },
+   {
+    "index": 8,
+    "verdict": "supported",
+    "supporting_source_idx": [
+     0
+    ],
+    "note": "Source 0 gives Radha 45 shows on day one and 50 on day two, Saturday."
+   },
+   {
+    "index": 9,
+    "verdict": "supported",
+    "supporting_source_idx": [
+     0
+    ],
+    "note": "Source 0 says Sano Sansar was withdrawn six days after release by Arjun Kumar and Madhav Wagle, citing rain, floods and landslides."
+   },
+   {
+    "index": 10,
+    "verdict": "supported",
+    "supporting_source_idx": [
+     0
+    ],
+    "note": "Source 0 says Sano Sansar did not achieve expected business even after re-release."
+   },
+   {
+    "index": 11,
+    "verdict": "supported",
+    "supporting_source_idx": [
+     0
+    ],
+    "note": "Source 0 says most accusations target QFX Cinemas, Nepal's largest multiplex chain."
+   },
+   {
+    "index": 12,
+    "verdict": "supported",
+    "supporting_source_idx": [
+     0
+    ],
+    "note": "Source 0 quotes QFX GM Tripti Giri saying Sarathi showtimes were reduced due to lack of audience."
+   },
+   {
+    "index": 13,
+    "verdict": "supported",
+    "supporting_source_idx": [
+     0
+    ],
+    "note": "Source 0 says QFX refunded some ticket amounts because producers withdrew the film."
+   },
+   {
+    "index": 14,
+    "verdict": "supported",
+    "supporting_source_idx": [
+     0
+    ],
+    "note": "Source 0 contains this Giri quote essentially verbatim."
+   },
+   {
+    "index": 15,
+    "verdict": "supported",
+    "supporting_source_idx": [
+     0
+    ],
+    "note": "Source 0 says occupancy in the first three to four days, especially weekend, determines showtime changes."
+   },
+   {
+    "index": 16,
+    "verdict": "supported",
+    "supporting_source_idx": [
+     0
+    ],
+    "note": "Source 0 says Giri speculates blaming QFX has become an easy excuse."
+   },
+   {
+    "index": 17,
+    "verdict": "supported",
+    "supporting_source_idx": [
+     0
+    ],
+    "note": "Source 0 reports distributor Karan Shrestha saying theaters do not withhold shows from good, viable films."
+   },
+   {
+    "index": 18,
+    "verdict": "supported",
+    "supporting_source_idx": [
+     0
+    ],
+    "note": "Source 0 says Purnabahadur ko Sarangi started with 60 shows and reached 540."
+   },
+   {
+    "index": 19,
+    "verdict": "supported",
+    "supporting_source_idx": [
+     0
+    ],
+    "note": "Source 0 says Gauthali went from about a hundred shows to 300."
+   },
+   {
+    "index": 20,
+    "verdict": "supported",
+    "supporting_source_idx": [
+     0
+    ],
+    "note": "Source 0 describes the chain of command and Shrestha's view that one party cannot ruin showtimes alone."
+   }
+  ],
+  "failing_claims": [],
+  "citation_mismatches": [],
+  "scores": {
+   "accuracy": 93,
+   "attribution": 84,
+   "neutrality": 78,
+   "clarity": 86,
+   "audience_fit": 62
+  },
+  "quality_score": 78.2,
+  "claims_verified": false,
+  "single_source": true,
+  "fact_findings": [
+   {
+    "kind": "name",
+    "severity": "refuse",
+    "where": "content",
+    "found": "QFX General Manager Tripti Giri",
+    "expected": null,
+    "message": "name 'QFX General Manager Tripti Giri' in content is not in the sources"
+   }
+  ],
+  "removed_unsupported": [],
+  "date_findings": [
+   {
+    "where": "content",
+    "text": "February 1",
+    "calendar": "AD",
+    "y": null,
+    "m": 2,
+    "d": 1,
+    "ambiguous": false
+   },
+   {
+    "where": "content",
+    "text": "February 20",
+    "calendar": "AD",
+    "y": null,
+    "m": 2,
+    "d": 20,
+    "ambiguous": false
+   }
+  ],
+  "date_problems": [],
+  "unclaimed": [
+   "name Shree Bukuro'"
+  ],
+  "flags": [
+   "Little relevance to Nepali diaspora in the US; no immigration or US angle",
+   "Film-industry dispute is niche for the 25-45 diaspora audience",
+   "Some contested statements (e.g., 'Most accusations target QFX') are stated as fact rather than attributed",
+   "Body's 'underlying reality' framing presents producers' weak business as near-fact",
+   "unclaimed facts in article body: name Shree Bukuro'",
+   "facts: name 'QFX General Manager Tripti Giri' in content is not in the sources",
+   "single-source post: every number/name must be in the claims (unclaimed: name Shree Bukuro')"
+  ]
+ }
+}

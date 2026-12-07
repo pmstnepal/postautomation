@@ -294,16 +294,40 @@ _QUOTE_RES = [re.compile(r"“([^”]{3,}?)”"), re.compile(r'"([^"]{3,}?)"'), 
 _POSTPOS = ("लाई", "ले", "को", "का", "की", "मा", "बाट", "सँग", "देखि", "हरू", "हरु")
 
 
+ROLE_WORDS = {"general", "manager", "director", "chairman", "chairperson", "chair", "minister", "ceo", "president", "captain",
+              "coach", "actor", "actress", "singer", "producer", "spokesperson", "spokesman", "secretary", "executive", "officer",
+              "owner", "founder", "presenter", "mayor", "chief", "head", "deputy", "vice", "lawyer", "spokeswoman", "editor",
+              "manager's", "star", "filmmaker", "musician", "player", "bowler", "batter", "striker", "midfielder", "goalkeeper"}
+_QUOTE_CHARS = "'‘’`\"“”«»"
+_QUOTE_EDGE = re.compile(r"(?<!\w)[" + _QUOTE_CHARS + r"]|[" + _QUOTE_CHARS + r"](?!\w)")
+
+
+def clean_quotes(text: str) -> str:
+    """Quote marks around a title/name ('Shree Bukuro', ‘Shree Bukuro’, "x") become a separator so a name span never crosses
+    them; apostrophes inside words stay."""
+    return _QUOTE_EDGE.sub(" , ", str(text or ""))
+
+
+def _tok_clean(tok: str) -> str:
+    tok = re.sub(r"['’]s$", "", tok)
+    return tok.strip(".,;:'’‘-\"“”")
+
+
 def extract_names(text: str) -> List[str]:
-    """Capitalised multi-token Latin spans (title words/sentence openers trimmed, pure places excluded) plus Devanagari
-    spans that follow a title word."""
-    names, t = [], str(text or "")
+    """Capitalised multi-token Latin spans (job titles / organisation prefixes / quote marks trimmed, pure places excluded)
+    plus Devanagari spans that follow a title word."""
+    names, t = [], clean_quotes(text)
     for m in _NAME_RE.finditer(t):
-        toks = m.group(0).split()
+        toks = [x for x in (_tok_clean(x) for x in m.group(0).split()) if x]
         while toks and toks[0].lower().strip(".") in _LEAD_TOKENS:
             toks.pop(0)
         while toks and toks[-1].lower().strip(".") in _LEAD_TOKENS:
             toks.pop()
+        roles = [i for i, x in enumerate(toks) if x.lower() in ROLE_WORDS]
+        if roles and len(toks) - roles[-1] - 1 >= 2:   # "QFX General Manager Tripti Giri" -> "Tripti Giri"
+            toks = toks[roles[-1] + 1:]
+        elif roles and roles[-1] == len(toks) - 1:
+            toks = toks[:roles[-1]]
         if len(toks) < 2:
             continue
         span = " ".join(toks)
