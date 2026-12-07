@@ -432,8 +432,12 @@ def deterministic_gates(env: ReviewEnv, art: Dict[str, Any], kind: str) -> List[
             [t for t in rv["never_auto_terms"] if _has_term(text, t)]
     gates.append(gate("never_auto_keywords", not never,
                       f"politics/crime/health/deaths signal: {never}" if never else "none"))
-    marked = is_marked(art)
-    gates.append(gate("flag_marker", not marked, "a review marker is still in the title/excerpt" if marked else "none"))
+    ent = env.hist["reviewed"].get(str(art.get("id")))
+    marked = str(art.get("title") or "").startswith(MARKER)
+    gates.append(gate("flag_marker", not marked, "a review marker is still in the title" if marked else "none"))
+    note = note_in_excerpt(art, ent)
+    gates.append(gate("excerpt_note", not note, "our review note is still the excerpt: original is restored" if note
+                      else "none", fixable=True))
     why = publisher.seo_check(seo_payload(art))
     gates.append(gate("seo", why is None, why or "seo contract met", fixable=True))
     foot = parse_footer(art.get("content") or "")
@@ -915,10 +919,21 @@ EXCERPT_PREFIX_MAX = 280
 FALLBACK_REASON = "the facts, sources or dates could not be verified; please check them and update the post"
 
 
-def is_marked(art: Dict[str, Any]) -> bool:
+def note_in_excerpt(art: Dict[str, Any], entry: Optional[Dict[str, Any]]) -> Optional[str]:
+    """The stored original excerpt when the current excerpt is EXACTLY the review note we wrote (history), else None."""
+    log_ = (entry or {}).get("flag_log") or []
+    if not (entry or {}).get("flagged") or not log_:
+        return None
+    last = log_[-1]
+    if last.get("new_excerpt") and str(art.get("excerpt") or "") == last["new_excerpt"] and last.get("original_excerpt") is not None:
+        return str(last["original_excerpt"])
+    return None
+
+
+def is_marked(art: Dict[str, Any], entry: Optional[Dict[str, Any]] = None) -> bool:
     """Our flag is the exact title prefix "[Needs update] ". An excerpt opening with "Review:" is ordinary author text
     (film reviews) and never triggers anything."""
-    return str(art.get("title") or "").startswith(MARKER)
+    return str(art.get("title") or "").startswith(MARKER) or note_in_excerpt(art, entry) is not None
 
 
 def _plain(t: Any) -> str:
@@ -983,8 +998,12 @@ def flag_reasons(gates: List[Dict[str, Any]], model: Dict[str, Any]) -> List[str
             out.append(f"sensitive topic, needs a human editor ({d})")
         elif n == "flag_marker":
             out.append("an earlier review note is still in the title")
+        elif n == "category":
+            out.append("the category is not one the site uses, please pick another")
+        elif n == "seo":
+            out.append("the search title/description needs fixing")
         else:
-            out.append(f"check failed ({n}): please review and update the post")
+            out.append("we could not verify the article against trusted sources")
     return out or [FALLBACK_REASON]
 
 
@@ -1149,6 +1168,11 @@ def _evaluate(env: ReviewEnv, art: Dict[str, Any], kind: str, rep: Dict[str, Any
         rep["fixes"].append({"field": "content", "kind": "footer", "before": "old-style sources footer", "after":
                              "compact sources line (same links and credit)",
                              "reason": "footer updated to current format (owner decision 2026-12-06)"})
+    orig_ex = note_in_excerpt(art, env.hist["reviewed"].get(str(art.get("id"))))
+    if orig_ex is not None:
+        fields["excerpt"] = orig_ex
+        rep["fixes"].append({"field": "excerpt", "kind": "review_note", "before": art.get("excerpt"), "after": orig_ex,
+                             "reason": "review note removed from excerpt"})
     probe = dict(art, content=new_content or art.get("content"), title=new_title or art.get("title"),
                  **{k: v for k, v in fields.items() if k in ("excerpt", "seoTitle", "seoDescription")})
     seo_why = publisher.seo_check(seo_payload(probe))
@@ -1268,8 +1292,8 @@ def _act(env: ReviewEnv, art: Dict[str, Any], kind: str, rep: Dict[str, Any]) ->
         _hold(rep, "stopped: article changed after review (reviewHash differs); not retried")
         rep["stopped"] = True
         return
-    if is_marked(last):
-        _hold(rep, "refusing to publish: review marker still in the title")
+    if is_marked(last, env.hist["reviewed"].get(str(art["id"]))):
+        _hold(rep, "refusing to publish: review marker still in the title or our review note still the excerpt")
         return
     rep["write_attempted"] = True
     try:

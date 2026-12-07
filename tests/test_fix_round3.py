@@ -128,3 +128,53 @@ def test_category_counts():
     publish = {"results": [{"topic": "a", "result": "posted"}, {"topic": "b", "result": "refused"}]}
     c = runmod.category_counts(req, gather, write, publish)
     assert c["sports"] == {"written": 1, "posted": 1, "refused": 0} and c["nepal-news"]["refused"] == 1
+
+
+def _flagged(cfg, tmp_path, corroboration):
+    env, api = make_env(cfg, tmp_path, [human_article()], human_llm("uncorroborated"), enforce=True)
+    rep = rv.review_article(env, "h1")
+    rv.record_review(env, "h1", rep)
+    return env, api, human_article()
+
+
+def _second(cfg, api, tmp_path, env):
+    e2 = rv.ReviewEnv(cfg, api, human_llm("corroborated"), tmp_path, "t2", True, "u", now=NOW,
+                      fetch=lambda u: (u, "<html/>"), search_fn=lambda b, q: [])
+    e2.hist = env.hist
+    return e2
+
+
+def test_title_cleared_note_kept_restores_excerpt_then_publishes(cfg, tmp_path, corroboration):
+    env, api, orig = _flagged(cfg, tmp_path, corroboration)
+    assert api.arts["h1"]["excerpt"].startswith("Review: ")
+    api.arts["h1"]["title"] = orig["title"]
+    e2 = _second(cfg, api, tmp_path, env)
+    rep = rv.review_article(e2, "h1")
+    assert rep["published"] is True and api.arts["h1"]["excerpt"] == orig["excerpt"]
+    assert any(f["kind"] == "review_note" for f in rep["fixes"])
+
+
+def test_both_cleared_publishes_as_edited(cfg, tmp_path, corroboration):
+    env, api, orig = _flagged(cfg, tmp_path, corroboration)
+    api.arts["h1"].update(title=orig["title"], excerpt="Author rewrote this excerpt.")
+    rep = rv.review_article(_second(cfg, api, tmp_path, env), "h1")
+    assert rep["published"] is True and api.arts["h1"]["excerpt"] == "Author rewrote this excerpt."
+    assert not any(f["kind"] == "review_note" for f in rep["fixes"])
+
+
+def test_note_excerpt_never_published_without_restore(cfg, tmp_path, corroboration):
+    env, api, orig = _flagged(cfg, tmp_path, corroboration)
+    note = api.arts["h1"]["excerpt"]
+    assert rv.is_marked({"title": "x", "excerpt": note}, env.hist["reviewed"]["h1"])
+    assert not rv.is_marked({"title": "x", "excerpt": "Review: Kabaddi"}, env.hist["reviewed"]["h1"])
+    api.arts["h1"]["title"] = orig["title"]
+    e2 = _second(cfg, api, tmp_path, env)
+    rv.review_article(e2, "h1")
+    assert api.arts["h1"]["excerpt"] != note     # published only after the restore PUT
+
+
+def test_reasons_have_no_gate_identifiers():
+    names = ["category", "seo", "sources_footer", "footer_format", "weird_internal_gate", "excerpt_note", "image_credit"]
+    txt = " ".join(rv.flag_reasons([rv.gate(n, False, "d") for n in names], {}))
+    for n in ("sources_footer", "footer_format", "weird_internal_gate", "excerpt_note", "image_credit"):
+        assert n not in txt
