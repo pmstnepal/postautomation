@@ -74,6 +74,7 @@ min_sources: 2
 max_sources_per_topic: 3
 source_token_cap: 1500       # approx tokens per source (chars/4)
 max_articles_per_run: 3
+category_counts: null          # set by --counts / --categories+--per-category: {category: posts wanted}; scout/gather/publish cap each category
 per_category: null             # set by --per-category: the scout/gatherer aim for N topics per selected category
 max_candidates: 50
 approval_mode: manual        # manual | auto

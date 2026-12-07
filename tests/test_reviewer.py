@@ -134,7 +134,7 @@ def cfg():
 
 @pytest.fixture(autouse=True)
 def patch_sources(monkeypatch):
-    texts = {"kathmandupost.com": "Kathmandu quake officials said valley Monday rescue teams buildings " * 12,
+    texts = {"kathmandupost.com": "Kathmandu quake officials said valley Monday rescue teams buildings 500 million dollars " * 12,
              "apnews.com": "Associated reports describe tremors across the capital region overnight with damage " * 12}
 
     def fake_extract(url, html, cap):

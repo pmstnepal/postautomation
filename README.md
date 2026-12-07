@@ -10,18 +10,54 @@ Every run executes these seven stages, in this order. None can be skipped by con
 2. **gather** - resolve and fetch allowlisted sources (>= `min_sources` syndication groups) -> `gather.json`
 3. **freshness** - NEW / DUPLICATE / FOLLOW_UP per topic -> `freshness.json`
 4. **write** - draft articles; refuses topics without a NEW/FOLLOW_UP verdict; runs the publisher's deterministic SEO check on each draft and makes ONE retry call with the failing rule(s) if it fails (`seo_retry: none|fixed|failed` in `write.json` and counts in `summary.json`; a still-failing draft is kept and the publish gate refuses it) -> `write.json`
-5. **verify** - fact-check claims and score quality; deterministic Bikram Sambat date check (`pipeline/nepali_dates.py`: every date in title/excerpt/body/SEO fields must be in or derivable from the cited sources, every BS<->AD pair must match the converter exactly, no BS-range year used as AD; findings in `date_findings`/`date_problems`, any problem fails verification) -> `verify.json`
+5. **verify** - **core facts check** (`pipeline/core_facts.py`, owner rule 2026-12-07; one implementation for writer, verifier, publish gate and reviewer): every name, place (gazetteer `config/places.yaml`), number, quote, date and time in the title, excerpt, body, SEO fields and image captions must match the sources (or, for original stories, the owner's notes + brief links): numbers exactly (1,000 = 1000 = one thousand), quotes verbatim, times equal a source time or the code's zoneinfo conversion (NPT <-> ET/PT/CT/UTC, DST-aware, e.g. `7:00 pm NPT (8:15 am ET)`), a place absent from the sources is refused, a spelling variant of a name/place is repaired to the source spelling by the verifier (recorded in `fact_findings`, also in `summary.json`). The writer gets a code-built FACTS TABLE and never converts dates or times itself; fact-check claims and score quality; deterministic Bikram Sambat date check (`pipeline/nepali_dates.py`: every date in title/excerpt/body/SEO fields must be in or derivable from the cited sources, every BS<->AD pair must match the converter exactly, no BS-range year used as AD; findings in `date_findings`/`date_problems`, any problem fails verification) -> `verify.json`
 6. **media** - licensed image or title card -> `media.json`
 7. **publish** - gated POST as `pending` -> `publish.json`
 
 `--stage N` (1-7) redoes only stage N and requires valid files for stages 1..N-1, otherwise exit 1 with a message.
 Publish refuses (listed in `summary.json` `gate_refusals` with the reason) any draft lacking: a freshness verdict
 (NEW/FOLLOW_UP), >= `min_sources` syndication groups from allowlisted domains, a passed verifier result, the sources
-the compact `pmst-sources` line with >= `min_sources` independent allowlisted links (plus the photo credit when the image needs one; an old-style AI-disclosure footer is refused), status `pending`, or complete SEO (SEO title <= 60, description 120-160, focus keyword in headline/excerpt and first paragraph, 5-8 tags of 2-50 chars, excerpt; deterministic, produced in `write`, checked in `publish`; canonical terms in `config/keyword_map.yaml`), or correct dates (`date: ...` refusal: wrong BS<->AD pair, BS year used as AD, date not in the sources). `summary.json` `flow` lists `{stage, status, started, ended}` per stage.
+the compact `pmst-sources` line with >= `min_sources` independent allowlisted links (plus the photo credit when the image needs one; an old-style AI-disclosure footer is refused), status `pending`, or complete SEO (SEO title <= 60, description 120-160, focus keyword in headline/excerpt and first paragraph, 5-8 tags of 2-50 chars, excerpt; deterministic, produced in `write`, checked in `publish`; canonical terms in `config/keyword_map.yaml`), or verified core facts (`facts: ...` refusal: wrong number, unsourced place/name, altered quote, wrong time conversion), or correct dates (`date: ...` refusal: wrong BS<->AD pair, BS year used as AD, date not in the sources). `summary.json` `flow` lists `{stage, status, started, ended}` per stage.
 Trust: `config/campaign.yaml` `source_allowlist` (+ profile overrides) is the only trust source; `config/sources.json`
 is legacy-scraper selectors only.
 
 Design and status: `docs/plan-automation.md`.
+
+### Per-category counts (`--counts`)
+
+`python -m pipeline.run --target prod --counts entertainment=2,nepal-news=1,sports=1 [--max-posts N] [--dry-run | --set dry_run=false]`
+- keys from `entertainment, nepal-news, sports`, each 1..5, no duplicates, total <= 15; anything else exits 2.
+- scout keeps only the selected categories and aims for 2x each category's own count; gather, media and publish cap every
+  category at its count; `--max-posts` is still a hard global cap. A category with fewer qualified topics just produces
+  fewer posts (see `per_category_counts`).
+- exclusive with `--categories/--per-category` (legacy flags, converted to counts internally) and with `--brief`.
+- `summary.json`: `requested: {counts, categories, per_category}` and `per_category_counts: {cat: {written, posted, refused}}`.
+  The dashboard's per-category selection is the normal way to start a run.
+
+### "My story" (brief) mode
+
+The dashboard writes `briefs/<brief_id>/brief.json` (+ `images/img1..img5.(jpg|png|webp)`; `briefs/` is gitignored) and runs
+`python -m pipeline.run --target prod --brief <brief_id> [--dry-run | --set dry_run=false]` (also via `run_pipeline.bat`).
+`brief_id` matches `^[0-9]{8}T[0-9]{6}Z$`. `brief.json` keys (no others allowed): `id, created_at, category, basis, topic (5-200),
+details (<= 8000), links (<= 10 http/https), language "en", images [{file, caption <= 300, credit <= 200, rights_confirmed}]`.
+Images: <= 10 MB, must be real jpeg/png/webp (Pillow verify + bomb guard); only `rights_confirmed: true` images are used.
+Brief text is untrusted data for the models (same delimiter/escaping as sources). One article per brief; same seven stages:
+- **scout** builds the single topic from the brief. **freshness** unchanged (duplicate / follow-up rules apply).
+- `basis: research` - Google News (US + NP) for the topic plus the brief links if allowlisted; normal allowlist/tier/syndication and
+  `min_sources` rules (fewer -> refused as today). The notes are extra context only.
+- `basis: original` - the owner is the first-hand source: sources = the notes (source 0, "PMST US-Nepal reporting") + readable brief
+  links (they may support, not required); the writer writes ONLY from them (quotes only verbatim, no outside facts), the verifier
+  removes whole sentences the notes/links do not support (more than a third, or a contradiction, fails the gate). The footer is
+  `Source: PMST US-Nepal reporting[ · <brief link names>][ · Photos: <credits>]` inside the same `pmst-sources` section (accepted only
+  for original stories; `publisher.sources_line(..., original=True)`).
+- **media**: first photo = featured image (`imageKey media/u/<uuid>`), the others are uploaded and embedded as
+  `<figure class="pmst-photo"><img src="<media_cdn>/media/u/<uuid>/card.webp" alt=caption><figcaption>caption - credit</figcaption></figure>`
+  after the best-matching paragraph; credit defaults to `Photo: PMST US-Nepal`. The sanitizer keeps an `img` only with that CDN URL
+  shape. No usable photo -> the normal chain (allowlisted og -> Commons -> title card).
+- `content_history.json` and `summary.json` record `brief_id`, `basis`, `brief_hash`, `notes_hash`. The reviewer re-checks original
+  posts against the stored notes (separate Haiku faithfulness check, hash must match), the footer shape, CDN-only captioned images,
+  dates, facts, SEO and the never-auto floor: pass -> publish; fixable -> fix then publish; otherwise hold. Research-basis brief
+  posts get the normal bot review.
 
     python -m pipeline.run --profile test --dry-run
     python -m pipeline.run --profile diaspora-us-2026w --set max_articles_per_run=2 --set dry_run=false

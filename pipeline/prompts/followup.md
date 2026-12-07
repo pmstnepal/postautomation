@@ -15,3 +15,7 @@ DATES (Bikram Sambat / BS calendar; strict, checked by code)
   "Mangsir 15, 2081 BS (November 30, 2024)". If a date is not in the table, give no equivalent.
 - Never present a BS year (2070-2100) as an AD year. If a source gives only BS, keep BS (plus the table's AD).
 - Do not introduce any date that is not in the sources or the table.
+
+CORE FACTS (strict, checked by code)
+- Names, places, numbers, quotes and times must come from the FACTS TABLE / sources exactly as written there; copy
+  spellings and numbers exactly, quotes verbatim; never convert times or dates yourself (use only the converter's wording).

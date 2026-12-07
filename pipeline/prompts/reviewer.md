@@ -26,6 +26,16 @@ Check ALL sources before choosing unsupported. `supporting_source_idx` lists the
 unsupported or contradicted). The `note` must agree with the verdict. Put serious problems (misleading framing,
 missing attribution of contested claims, undisclosed opinion) in `flags` as short strings.
 
+## MODE: original_claims
+
+The article is an ORIGINAL story: the owner's first-hand notes (source 0, "PMST US-Nepal reporting") plus optional links
+the owner supplied are the ONLY evidence. The article was written by an AI newsroom bot; never trust its claim list.
+List EVERY factual sentence of the article body in `claims`, in order, copied VERBATIM from the article text. For each give
+`verdict`: supported (the notes or a supplied link state or clearly imply it), supported_other_source (another supplied
+link does; list the indexes), unsupported (neither states it: invented, extrapolated, background knowledge), contradicted
+(the notes/links say otherwise). Numbers, names, dates, times, places and quotes must match literally. Put serious
+problems in `flags`.
+
 ## MODE: human_claims
 
 The article was written by a human community member. Extract its key factual claims (max 12): events, numbers,

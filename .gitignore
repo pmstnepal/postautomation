@@ -54,3 +54,6 @@ client_secret*.json
 token.json
 .env.*
 !.env.example
+
+# owner story briefs (dashboard-written, may hold unpublished notes/photos)
+briefs/

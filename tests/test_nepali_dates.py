@@ -176,7 +176,7 @@ def bs_sources(monkeypatch):
         dom = tr.rv.registrable_domain(url)
         return {"url": url, "domain": dom, "title": "t", "publisher": dom, "date": None, "author": None, "image": None,
                 "text": ("Officials said the Kathmandu quake shook the valley on 2081 Mangsir 15 and rescue teams worked " * 8
-                         + dom * 5)}
+                         + dom * 5 + " 500 million dollars")}
     monkeypatch.setattr(tr.rv.source_gatherer, "extract_source", fake_extract)
 
 
@@ -188,7 +188,7 @@ def test_reviewer_fixes_bot_ad_mismatch_replacing_only_that_span(bs_sources, tmp
     llm = tr.FakeLLM(review_bot_claims=_claims, judge_freshness={})
     env, api = tr.make_env(c, tmp_path, [art], llm, enforce=True)
     rep = tr.rv.review_article(env, "b1")
-    assert rep["decision"] == "fix_then_publish" and rep["published"] is True
+    assert rep["decision"] == "fix_then_publish" and rep["published"] is True, rep["decision_reason"]
     put = api.ops("PUT")[0][2]
     assert put["content"] == art["content"].replace("December 1, 2024", "November 30, 2024")
     assert set(put) == {"title", "slug", "content"}

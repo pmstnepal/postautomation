@@ -186,6 +186,16 @@ def validate(cfg: Dict[str, Any]) -> None:
         raise ConfigError("min_sources must be >= 1")
 
 
+def category_limits(cfg: Dict[str, Any]) -> Optional[Dict[str, int]]:
+    """{category: max posts} when the run was asked for per-category counts (or the legacy per_category), else None."""
+    cc = cfg.get("category_counts")
+    if isinstance(cc, dict) and cc:
+        return {str(k): int(v) for k, v in cc.items()}
+    if cfg.get("per_category"):
+        return {c: int(cfg["per_category"]) for c in cfg["categories"]}
+    return None
+
+
 def api_target(cfg: Dict[str, Any], name: str) -> Dict[str, Any]:
     """The non-secret API settings for --target <name> (local|prod); ConfigError when absent or incomplete."""
     t = (cfg.get("api") or {}).get(name)

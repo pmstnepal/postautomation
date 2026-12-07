@@ -18,7 +18,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import quote, urlencode, urlparse
 
 from bs4 import BeautifulSoup
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from .common import external_id, registrable_domain
 from .source_gatherer import fetch_bytes
@@ -261,15 +261,83 @@ def wait_until_ready(cdn: Optional[str], image_key: str, interval: float, timeou
         sleep(interval)
 
 
+def cdn_for(cfg: Dict[str, Any], media_cdn: Optional[str]) -> str:
+    """The CDN base the embedded <img> points at: the target's media_cdn, else (dry runs on local) the prod CDN."""
+    if media_cdn:
+        return media_cdn.rstrip("/")
+    for t in (cfg.get("api") or {}).values():
+        if (t or {}).get("media_cdn"):
+            return str(t["media_cdn"]).rstrip("/")
+    return "https://media.invalid"
+
+
+def process_brief_images(cfg, article, brief, api, dry_run, fetch, media_cdn, sleep, clock, result) -> bool:
+    """Owner photos (rights_confirmed only): first = featured imageKey, the rest = figures embedded in the article.
+    -> True when brief images were handled (the og/Commons/card chain is then skipped)."""
+    from . import brief as briefmod
+    imgs = brief["usable"]
+    if not imgs:
+        return False
+    cdn = cdn_for(cfg, media_cdn)
+    labels, figures = [], []
+    original = brief["basis"] == "original"
+    for i, im in enumerate(imgs):
+        try:
+            img = load_image(open(im["path"], "rb").read())
+            fmt0 = img.format
+            img = ImageOps.exif_transpose(img)   # apply the camera orientation; re-encoding then drops all EXIF/GPS
+            img.format = fmt0
+            data, ctype, ext = prepare_upload(img, None, "JPEG")
+            if dry_run or api is None:
+                key, ready = f"media/u/00000000-0000-0000-0000-{i:012d}", True
+            else:
+                key = raw_key_to_media_key(api.upload_media(f"pmst-brief-{im['file']}".rsplit(".", 1)[0] + ext, ctype, data))
+                ready = wait_until_ready(media_cdn, key, float(cfg["image_poll_interval_s"]),
+                                         float(cfg["image_poll_timeout_s"]), fetch, sleep, clock)
+        except Exception as e:   # one bad photo never fails the article
+            log.warning("brief image %s skipped: %s", im["file"], e)
+            result.setdefault("image_errors", []).append(f"{im['file']}: {e}")
+            continue
+        label = briefmod.credit_label(im["credit"])
+        if i == 0:
+            if ready:
+                result.update(imageKey=key if not (dry_run or api is None) else None, image_source="brief")
+                labels.append(label)
+            else:
+                result.update(image_source="image_pending", pending_image_key=key)
+        elif ready:
+            figures.append({"src": f"{cdn}/{key}/card.webp", "caption": im["caption"], "credit": im["credit"],
+                            "file": im["file"]})
+            labels.append(label)
+        else:
+            result.setdefault("image_errors", []).append(f"{im['file']}: not ready on the CDN, not embedded")
+    if dry_run or api is None:
+        result["upload"] = "skipped (dry run)"
+    result.update(figures=figures, image_credit=briefmod.credits_text(labels, plural=original),
+                  image_origin="brief", brief_images=len(imgs))
+    if result.get("image_source") != "brief" and not figures:
+        result["image_credit"] = None
+    return True
+
+
 def process_article(cfg: Dict[str, Any], article: Dict[str, Any], api=None, dry_run: bool = True,
                     fetch: Callable = fetch_bytes, media_cdn: Optional[str] = None,
-                    sleep: Callable = time.sleep, clock: Callable = time.monotonic) -> Dict[str, Any]:
+                    sleep: Callable = time.sleep, clock: Callable = time.monotonic, root=None) -> Dict[str, Any]:
     topic = article["topic"]
     result: Dict[str, Any] = {"topic": topic["topic"], "imageKey": None, "image_credit": None,
                               "image_source_url": None, "image_source": "none",
                               "youtubeLink": (topic.get("youtube") or {}).get("url")}
     if cfg["image_policy"] == "none":
         return result
+    if topic.get("brief") and root is not None:
+        try:
+            from . import brief as briefmod
+            b = briefmod.load_for_topic(root, topic)
+            if process_brief_images(cfg, article, b, api, dry_run, fetch, media_cdn, sleep, clock, result):
+                return result
+        except Exception as e:   # unreadable/changed brief: fall back to the licensed chain
+            log.warning("brief images unavailable for %r: %s", topic["topic"], e)
+            result["image_error"] = f"brief images: {e}"
     try:
         origin, cand, img = "card", None, None
         for name, finder in (("og", lambda: og_candidate(cfg, topic)),
@@ -319,6 +387,8 @@ def uploadable_articles(ctx) -> List[Dict[str, Any]]:
     from . import publisher
     state = publisher.load_state(ctx.root / ctx.cfg["state_file"])
     limit = publisher.max_posts(ctx.cfg)
+    from .config import category_limits
+    limits, by_cat = category_limits(ctx.cfg), {}
     out = []
     for a in ctx.read("write")["articles"]:
         if a["draft"].get("problems"):
@@ -327,12 +397,17 @@ def uploadable_articles(ctx) -> List[Dict[str, Any]]:
             continue
         if len(out) >= limit:
             break
+        cat = a["topic"].get("category")
+        if limits and by_cat.get(cat, 0) >= limits.get(cat, 0):
+            continue
+        by_cat[cat] = by_cat.get(cat, 0) + 1
         out.append(a)
     return out
 
 
 def run(ctx, api=None, media_cdn: Optional[str] = None) -> Dict[str, Any]:
-    items = [process_article(ctx.cfg, a, api, ctx.dry_run, media_cdn=media_cdn) for a in uploadable_articles(ctx)]
+    items = [process_article(ctx.cfg, a, api, ctx.dry_run, media_cdn=media_cdn, root=ctx.root)
+             for a in uploadable_articles(ctx)]
     out = {"items": items}
     ctx.write("media", out)
     return out

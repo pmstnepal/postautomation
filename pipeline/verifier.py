@@ -5,7 +5,7 @@ from typing import Any, Dict, List
 
 from bs4 import BeautifulSoup
 
-from . import nepali_dates
+from . import core_facts, nepali_dates
 from .common import escape_text, prompt_tag, redact_url, safe_float, safe_int
 from .llm import BudgetExceeded, load_prompt
 from .writer import format_sources
@@ -156,6 +156,56 @@ def find_unclaimed(draft: Dict[str, Any], exempt_text: str = "", outlets=frozens
     return out
 
 
+MAX_REMOVED_FRACTION = 0.34   # original stories: more unsupported claims than this -> the key claims are unsupported
+
+
+def _tok(t: str) -> set:
+    return {w for w in re.findall(r"\w+", str(t).lower()) if len(w) > 2}
+
+
+def best_sentence(html: str, claim: str):
+    """The body sentence that carries `claim` (token overlap >= 0.6 of the claim's tokens), or None."""
+    from .review import plain_blocks
+    ct = _tok(claim)
+    best, score = None, 0.0
+    for blk in plain_blocks(html):
+        for sent in re.split(r"(?<=[.!?])\s+", blk):
+            sent = sent.strip()
+            if not sent:
+                continue
+            sc = len(ct & _tok(sent)) / len(ct) if ct else 0.0
+            if sc > score:
+                best, score = sent, sc
+    return best if score >= 0.6 else None
+
+
+def prune_unsupported(draft: Dict[str, Any], failing: List[Dict[str, Any]]):
+    """Original stories: remove whole sentences whose claim is unsupported by the notes/links. -> (still_failing,
+    removed_sentences). Contradicted claims, claims whose sentence cannot be removed safely, and removals above
+    MAX_REMOVED_FRACTION of all claims stay failing (the gate then refuses)."""
+    from .review import find_remove
+    claims = draft.get("claims") or []
+    plan = []
+    for f in failing:
+        c = claims[f["index"]] if 0 <= f["index"] < len(claims) else None
+        sent = best_sentence(draft.get("html") or "", str(c.get("text", ""))) if (c and f["verdict"] == "unsupported") else None
+        plan.append((f, sent))
+    if len([1 for _f, sn in plan if sn]) > MAX_REMOVED_FRACTION * max(len(claims), 1):
+        return failing, []
+    html, removed, drop, still = draft.get("html") or "", [], set(), []
+    for f, sent in plan:
+        new = find_remove(html, sent) if sent else None
+        if new is None:
+            still.append(f)
+            continue
+        html = new
+        removed.append(sent)
+        drop.add(f["index"])
+    draft["html"] = html
+    draft["claims"] = [c for i, c in enumerate(claims) if i not in drop]
+    return still, removed
+
+
 def verify_article(llm, cfg: Dict[str, Any], topic: Dict[str, Any], draft: Dict[str, Any]) -> Dict[str, Any]:
     tag = prompt_tag()
     claims = "\n".join(f"{i}. [source {safe_int(c.get('source_idx'))}] {escape_text(c.get('text', ''))}"
@@ -173,11 +223,17 @@ def verify_article(llm, cfg: Dict[str, Any], topic: Dict[str, Any], draft: Dict[
                  f"repeated_fraction (0-1): the share of the article that merely repeats the earlier article's facts.\n"
                  f"<{tag} kind=\"new_facts\">\n"
                  + "\n".join(f"{i}. {escape_text(f)}" for i, f in enumerate(fu["new_facts"])) + f"\n</{tag}>")
-    res = llm.call_tool(cfg["models"]["verifier"], load_prompt("verifier"), user, "verify_article",
+    original = (topic.get("brief") or {}).get("basis") == "original"
+    system = load_prompt("verifier") + (load_prompt("brief_verifier") if original else "")
+    res = llm.call_tool(cfg["models"]["verifier"], system, user, "verify_article",
                         "Verify each claim and score the article.", VERIFY_SCHEMA, max_tokens=2500,
                         label=f"verifier:{topic['topic'][:30]}", role="verifier")
     raw_claims = [c for c in res.get("claims", []) if isinstance(c, dict)]
     all_verified, minor, failing = aggregate_claims(raw_claims, len(draft["claims"]))
+    removed: List[str] = []
+    if original and failing:
+        failing, removed = prune_unsupported(draft, failing)
+        all_verified = not failing and bool(draft.get("claims"))
     quality = compute_quality(res.get("scores"))
     flags = [str(f) for f in res.get("flags", [])] + minor
     for f in failing:
@@ -196,6 +252,22 @@ def verify_article(llm, cfg: Dict[str, Any], topic: Dict[str, Any], draft: Dict[
     date_problems = [nepali_dates.describe_problem(p) for p in dates["problems"]]
     if date_problems:
         flags.append("date: " + "; ".join(date_problems[:5]))
+    # core facts (names, places, numbers, quotes, dates, times) against the sources; spelling variants of names/places
+    # are repaired to the source spelling (recorded), everything else blocks
+    corpus = core_facts.corpus_for_topic(topic, cfg)
+    caps = []
+    fact_findings = core_facts.check_fields(core_facts.draft_fields(draft, caps), corpus, include_dates=True)
+    fact_fixes = core_facts.autofix_variants(draft, fact_findings)
+    if fact_fixes:   # re-run the whole check on the repaired draft; only what is still wrong blocks
+        fixed = [f for f in fact_findings if f.get("status") == "fixed"]
+        fact_findings = fixed + core_facts.check_fields(core_facts.draft_fields(draft, caps), corpus, include_dates=True)
+    if fact_fixes:
+        flags.append("facts: spelling fixed to the source: " + "; ".join(f"{x['from']!r} -> {x['to']!r}" for x in fact_fixes[:5]))
+    fact_block = core_facts.unresolved(fact_findings)
+    if fact_block:
+        flags.append("facts: " + "; ".join(f["message"] for f in fact_block[:5]))
+    if removed:
+        flags.append("removed unsupported sentence(s): " + " | ".join(r[:80] for r in removed))
     reject = check_follow_up(res, fu) if fu else []
     if reject:
         flags.append("follow-up rejected: " + "; ".join(reject))
@@ -207,7 +279,9 @@ def verify_article(llm, cfg: Dict[str, Any], topic: Dict[str, Any], draft: Dict[
         "scores": res.get("scores"),
         "quality_score": quality,
         "claims_verified": all_verified and not draft.get("problems") and not unclaimed_block and not reject
-                           and not date_problems,
+                           and not date_problems and not fact_block,
+        "fact_findings": fact_findings,
+        "removed_unsupported": removed,
         "date_findings": dates["findings"],
         "date_problems": date_problems,
         "unclaimed": unclaimed,

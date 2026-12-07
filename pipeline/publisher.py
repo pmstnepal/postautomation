@@ -13,12 +13,13 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
-from . import freshness, nepali_dates
+from . import core_facts, freshness, nepali_dates
 import bleach
 import requests
 from bs4 import BeautifulSoup
 from slugify import slugify
 
+from .config import category_limits
 from .common import canonical_url, external_id, registrable_domain, sha256_hex
 
 log = logging.getLogger(__name__)
@@ -29,7 +30,9 @@ LEGACY_AI_DISCLOSURE = "Compiled with AI assistance from the sources below."
 SOURCES_CLASSES = ("pmst-sources", "pmst-sources-line")
 YT_EMBED = re.compile(r"^https://www\.(youtube|youtube-nocookie)\.com/embed/[\w-]+(\?[\w=&%-]*)?$")
 ALLOWED_TAGS = ["p", "h2", "h3", "h4", "ul", "ol", "li", "blockquote", "strong", "em", "b", "i", "br", "a",
-                "section", "small", "iframe"]
+                "section", "small", "iframe", "figure", "img", "figcaption"]
+PHOTO_CLASS = "pmst-photo"
+UUID_RE = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 ALLOWED_PROTOCOLS = ["http", "https"]
 
 
@@ -50,26 +53,118 @@ def _iframe_src_ok(tag: str, name: str, value: str) -> bool:
     return name in ("width", "height", "allowfullscreen", "frameborder", "allow", "title")
 
 
-def _attr_filter(tag: str, name: str, value: str) -> bool:
+def cdn_hosts(cfg: Dict[str, Any]) -> List[str]:
+    """Hosts of every configured media CDN (img src may point only at these)."""
+    from .common import host_of
+    out = []
+    for t in (cfg.get("api") or {}).values():
+        h = host_of(str((t or {}).get("media_cdn") or ""))
+        if h and h not in out:
+            out.append(h)
+    return out
+
+
+def cdn_img_re(hosts) -> Optional["re.Pattern"]:
+    hs = [re.escape(h) for h in hosts if h]
+    if not hs:
+        return None
+    return re.compile(r"^https://(?:%s)/media/u/%s/(?:card|hero|thumb)\.webp\Z" % ("|".join(hs), UUID_RE))
+
+
+def _attr_filter(tag: str, name: str, value: str, img_re=None) -> bool:
     if tag == "iframe":
         return _iframe_src_ok(tag, name, value)
     if tag == "a":
         return name in ("href", "rel", "title")
+    if tag == "figure":
+        return name == "class" and value == PHOTO_CLASS
+    if tag == "img":
+        if name == "src":
+            return bool(img_re and img_re.match(value))
+        return name == "alt"
     if tag in ("section", "p"):
         return name == "class" and value in SOURCES_CLASSES
     return False
 
 
-def sanitize_html(raw: str) -> str:
-    """Remove scripts/styles and any iframe that is not a YouTube embed, then bleach with a tag/attr allowlist."""
+def strip_media(raw: str) -> str:
+    """Remove figure/img/figcaption AND any sources section/line from model-written html: images and the footer are only
+    ever built by our code (a forged 'Source: PMST US-Nepal reporting' footer must not survive)."""
+    soup = BeautifulSoup(raw or "", "lxml")
+    for t in soup(["figure", "img", "figcaption"]):
+        t.decompose()
+    for t in soup.find_all(class_=lambda c: c and any(x in SOURCES_CLASSES or x.startswith("pmst-") for x in
+                                                      (c if isinstance(c, list) else str(c).split()))):
+        t.decompose()
+    return "".join(str(c) for c in (soup.body.contents if soup.body else soup.contents))
+
+
+def credit_caption_text(fig: Dict[str, Any]) -> str:
+    return str(fig.get("caption") or "").strip()
+
+
+def credit_caption(fig: Dict[str, Any]) -> str:
+    from .brief import credit_label
+    return f"{str(fig.get('caption') or '').strip()} — {credit_label(fig.get('credit') or '')}".strip(" —")
+
+
+def embed_figures(html: str, figures: List[Dict[str, Any]]) -> str:
+    """Insert <figure class="pmst-photo"> blocks after the paragraph that best matches each caption (else at the end,
+    i.e. before the sources line, which is appended later)."""
+    if not figures:
+        return html
+    soup = BeautifulSoup(html or "", "lxml")
+    root = soup.body or soup
+    paras = [p for p in root.find_all("p", recursive=False)] or root.find_all("p")
+    toks = lambda t: {w for w in re.findall(r"\w+", str(t).lower()) if len(w) > 3}   # noqa: E731
+    used = set()
+    tail = []
+    for fig in figures:
+        f = soup.new_tag("figure", attrs={"class": PHOTO_CLASS})
+        img = soup.new_tag("img", attrs={"src": fig["src"], "alt": str(fig.get("caption") or "")[:300]})
+        cap = soup.new_tag("figcaption")
+        cap.string = credit_caption(fig)
+        f.append(img)
+        f.append(cap)
+        best, best_n = None, 0
+        ct = toks(fig.get("caption"))
+        for i, p in enumerate(paras):
+            n = len(ct & toks(p.get_text(" ")))
+            if i not in used and n > best_n:
+                best, best_n = i, n
+        if best is not None:
+            used.add(best)
+            paras[best].insert_after(f)
+        else:
+            tail.append(f)
+    for f in tail:
+        root.append(f)
+    return "".join(str(c) for c in root.contents)
+
+
+def sanitize_html(raw: str, hosts=()) -> str:
+    """Remove scripts/styles and any iframe that is not a YouTube embed, then bleach with a tag/attr allowlist. An img
+    survives only with src https://<media cdn host>/media/u/<uuid>/(card|hero|thumb).webp inside figure.pmst-photo."""
+    img_re = cdn_img_re(hosts)
     soup = BeautifulSoup(raw or "", "lxml")
     for t in soup(["script", "style", "object", "embed", "form", "link", "meta"]):
         t.decompose()
     for fr in soup.find_all("iframe"):
         if not YT_EMBED.match(fr.get("src", "")):
             fr.decompose()
+    for im in soup.find_all("img"):
+        fgp = im.find_parent("figure")
+        if not (img_re and img_re.match(im.get("src", ""))) or fgp is None or (fgp.get("class") or []) != [PHOTO_CLASS]:
+            im.decompose()
+    for fg in soup.find_all("figure"):
+        if fg.find("img") is None or (fg.get("class") or []) != [PHOTO_CLASS]:
+            fg.decompose()
+    for cp in soup.find_all("figcaption"):
+        if cp.find_parent("figure") is None:
+            cp.decompose()
     body = "".join(str(c) for c in (soup.body.contents if soup.body else soup.contents))
-    cleaned = bleach.clean(body, tags=ALLOWED_TAGS, attributes=_attr_filter, protocols=ALLOWED_PROTOCOLS, strip=True)
+    cleaned = bleach.clean(body, tags=ALLOWED_TAGS, attributes=lambda t, n, v: _attr_filter(t, n, v, img_re),
+                           protocols=ALLOWED_PROTOCOLS, strip=True)
     return cleaned
 
 
@@ -78,13 +173,16 @@ def make_slug(title: str, ext_id: str) -> str:
     return f"{base}-{ext_id[:6]}"
 
 
+ORIGINAL_LEAD = "Source: PMST US-Nepal reporting"
+
+
 def sources_line(links: List[Tuple[str, str]], credit: Optional[str] = None, credit_url: Optional[str] = None,
-                 credit_label: Optional[str] = None) -> str:
+                 credit_label: Optional[str] = None, original: bool = False) -> str:
     """THE footer builder: one compact line, publisher display names only (no titles, no dates, no AI text).
     links = [(url, publisher name)]; credit = e.g. "Photo: Reuters" (rendered once; cards carry none)."""
     parts = " · ".join(f'<a href="{htmllib.escape(u, quote=True)}" rel="nofollow noopener">{htmllib.escape(n)}</a>'
                        for u, n in links)
-    out = f"Sources: {parts}"
+    out = f"{ORIGINAL_LEAD}{' · ' + parts if parts else ''}" if original else f"Sources: {parts}"
     if credit:
         c = str(credit).strip()
         c = c if c.lower().startswith("photo") else f"Photo: {c}"
@@ -118,14 +216,24 @@ def display_name(url: str, fallback: Optional[str] = None, names: Optional[Dict[
 
 def sources_footer(sources: List[Dict[str, Any]], image_credit: Optional[str] = None,
                    image_source_url: Optional[str] = None, publisher_for_image: Optional[str] = None,
-                   names: Optional[Dict[str, str]] = None) -> str:
+                   names: Optional[Dict[str, str]] = None, original: bool = False) -> str:
+    if original:   # the owner's notes are source 0 (no link); fetched brief links follow
+        links = [(s["url"], display_name(s["url"], s.get("publisher"), names)) for s in sources if s.get("from_brief")]
+        return sources_line(links, image_credit, image_source_url, original=True)
     links = [(s["url"], display_name(s["url"], s.get("publisher"), names)) for s in sources]   # wire copy: kept member only
     return sources_line(links, image_credit, image_source_url)
 
 
 def build_content(draft_html: str, sources: List[Dict[str, Any]], image_credit=None, image_source_url=None,
-                  names: Optional[Dict[str, str]] = None) -> str:
-    return sanitize_html(draft_html + sources_footer(sources, image_credit, image_source_url, names=names))
+                  names: Optional[Dict[str, str]] = None, original: bool = False, figures=None, hosts=(),
+                  brief_links: Optional[List[str]] = None) -> str:
+    body = embed_figures(strip_media(draft_html), figures or [])
+    if original and brief_links is not None:   # footer lists every brief link (publisher names), reachable or not
+        links = [(u, display_name(u, None, names)) for u in brief_links]
+        foot = sources_line(links, image_credit, image_source_url, original=True)
+    else:
+        foot = sources_footer(sources, image_credit, image_source_url, names=names, original=original)
+    return sanitize_html(body + foot, hosts)
 
 
 def can_auto_publish(cfg: Dict[str, Any], verification: Dict[str, Any], n_independent_sources: int,
@@ -244,8 +352,12 @@ def build_payload(cfg, article, media, status) -> Dict[str, Any]:
     topic, draft = article["topic"], article["draft"]
     sources = topic["sources"]
     ext = article_ext_id(topic)
+    bm = topic.get("brief") or {}
+    original = bm.get("basis") == "original"
     content = build_content(draft["html"], sources, media.get("image_credit"), media.get("image_source_url"),
-                           names=cfg.get("publisher_names"))
+                           names=cfg.get("publisher_names"), original=original, figures=media.get("figures"),
+                           hosts=cdn_hosts(cfg),
+                           brief_links=[s["url"] for s in sources if s.get("from_brief")] if original else None)
     seo = draft["seo"]
     payload = {
         "title": draft["title"][:500],
@@ -359,17 +471,51 @@ def parse_line(line) -> Tuple[List[Tuple[str, str]], Optional[Dict[str, Optional
     return links, credit
 
 
-def footer_check(cfg, content: str, allow, max_tier: int, media: Optional[Dict[str, Any]] = None) -> Optional[str]:
+def figures_check(content: str, hosts) -> Optional[str]:
+    """Every <img> must be one of ours (CDN host + media/u/<uuid>/...webp) inside figure.pmst-photo with alt + caption."""
+    soup = BeautifulSoup(content or "", "lxml")
+    img_re = cdn_img_re(hosts)
+    for im in soup.find_all("img"):
+        fg = im.find_parent("figure")
+        if not (img_re and img_re.match(im.get("src", ""))):
+            return f"image not served from our media CDN: {str(im.get('src'))[:80]}"
+        if fg is None or (fg.get("class") or []) != [PHOTO_CLASS] or not (im.get("alt") or "").strip():
+            return "embedded image without figure.pmst-photo wrapper or alt text"
+        cap = fg.find("figcaption")
+        if cap is None or not cap.get_text(" ").strip() or "Photo" not in cap.get_text(" ") and "—" not in cap.get_text(" "):
+            return "embedded image without caption and credit"
+    return None
+
+
+def footer_check(cfg, content: str, allow, max_tier: int, media: Optional[Dict[str, Any]] = None,
+                 basis: Optional[str] = None, brief_links: Optional[List[str]] = None) -> Optional[str]:
     """pmst-sources compact line with >= min_sources independent allowlisted links (+ the photo credit when the image
     needs one); an old-style AI-disclosure footer is refused (regression guard)."""
     from .common import allow_lookup
     soup = BeautifulSoup(content or "", "lxml")
+    if len(soup.select("section.pmst-sources")) > 1 or len(soup.select("p.pmst-sources-line")) > 1:
+        return "sources footer: more than one pmst-sources section or line (only the code-built footer is allowed)"
     sec = soup.select_one("section.pmst-sources")
     if sec is not None and ("AI assistance" in sec.get_text(" ") or sec.select_one(".pmst-ai-disclosure")):
         return "old-style AI disclosure footer present (retired 2026-12-06)"
     line = sec.select_one("p.pmst-sources-line") if sec else None
     if line is None:
         return "sources footer: pmst-sources line missing"
+    is_orig_line = " ".join(line.get_text(" ").split()).startswith(ORIGINAL_LEAD)
+    if basis == "original":
+        if not is_orig_line:
+            return f"original story footer must start with {ORIGINAL_LEAD!r}"
+        links, credit = parse_line(line)
+        allowed = {canonical_url(u) for u in (brief_links or [])}
+        stray = [h for h, _l in links if canonical_url(h) not in allowed]
+        if stray:
+            return f"original story footer links not from the brief: {stray[:2]}"
+        if (media or {}).get("figures") or (media or {}).get("image_source") == "brief":
+            if credit is None or "Photos" not in line.get_text(" "):
+                return "original story footer is missing the 'Photos: ...' credit"
+        return None
+    if is_orig_line:
+        return "'Source: PMST US-Nepal reporting' footer is only allowed for original stories"
     doms, bad = set(), []
     links, _credit = parse_line(line)
     for href, _label in links:
@@ -397,13 +543,19 @@ def gate_check(cfg: Dict[str, Any], article: Dict[str, Any], decisions: Dict[str
     from .common import allow_lookup
     max_tier = int(cfg["max_trust_tier"])
     sources = topic.get("sources") or []
-    bad = [s.get("domain") for s in sources
-           if (m := allow_lookup(s.get("url") or s.get("domain") or "", allow)) is None or m[1] > max_tier]
-    if bad:
-        return f"sources not on the allowlist: {sorted(set(map(str, bad)))}"
-    groups = min(len({s.get("domain") for s in sources}), int(topic.get("independent_groups", len(sources))))
-    if groups < int(cfg["min_sources"]):
-        return f"{groups} independent syndication group(s) < min_sources {cfg['min_sources']}"
+    bm = topic.get("brief") or {}
+    basis = bm.get("basis")
+    if basis == "original":   # the owner is the first-hand source: notes = source 0, brief links may support
+        if not sources or sources[0].get("kind") != "brief_notes":
+            return "original story without the owner's notes as source 0"
+    else:
+        bad = [s.get("domain") for s in sources
+               if (m := allow_lookup(s.get("url") or s.get("domain") or "", allow)) is None or m[1] > max_tier]
+        if bad:
+            return f"sources not on the allowlist: {sorted(set(map(str, bad)))}"
+        groups = min(len({s.get("domain") for s in sources}), int(topic.get("independent_groups", len(sources))))
+        if groups < int(cfg["min_sources"]):
+            return f"{groups} independent syndication group(s) < min_sources {cfg['min_sources']}"
     v = article.get("verification")
     if not v or not v.get("claims_verified") or v.get("follow_up_rejected"):
         return "verifier result missing or not passed"
@@ -411,7 +563,16 @@ def gate_check(cfg: Dict[str, Any], article: Dict[str, Any], decisions: Dict[str
     if dp:
         return "date: " + "; ".join(nepali_dates.describe_problem(p) for p in dp[:3])
     content = payload.get("content") or ""
-    why = footer_check(cfg, content, allow, max_tier, media)
+    why = footer_check(cfg, content, allow, max_tier, media, basis, [s["url"] for s in sources if s.get("from_brief")])
+    if why:
+        return why
+    why = figures_check(content, cdn_hosts(cfg))
+    if why:
+        return why
+    caps = [credit_caption_text(f) for f in (media or {}).get("figures") or []]
+    facts = core_facts.check_fields(core_facts.payload_fields(payload, caps), core_facts.corpus_for_topic(topic, cfg),
+                                    include_dates=False)
+    why = core_facts.refusal_reason(facts)
     if why:
         return why
     if payload.get("status") != POSTER_STATUS:
@@ -440,9 +601,19 @@ def publish_all(ctx, api=None, env=None) -> Dict[str, Any]:
     decisions = ctx.read("freshness")["decisions"] if ctx.has("freshness") else {}
     limit = max_posts(cfg, env)
     posted = 0
+    limits = category_limits(cfg)
+    by_cat: Dict[str, int] = {}
     for article in ctx.read("write")["articles"]:
         topic = article["topic"]
         ext = article_ext_id(topic)
+        if topic.get("brief"):   # never trust the basis recorded on the topic alone: reload the stored brief
+            from . import brief as briefmod
+            try:
+                briefmod.verify_meta(ctx.root, topic["brief"])
+            except briefmod.BriefError as e:
+                refusals.append({"topic": topic["topic"], "reason": f"brief: {e}"})
+                results.append({"topic": topic["topic"], "result": "refused", "reason": f"brief: {e}"})
+                continue
         if article["draft"].get("problems"):
             if ctx.dry_run:
                 pl = build_payload(cfg, article, media_items.get(topic["topic"], {}), POSTER_STATUS)
@@ -456,6 +627,10 @@ def publish_all(ctx, api=None, env=None) -> Dict[str, Any]:
             continue
         if posted >= limit:
             results.append({"topic": topic["topic"], "result": "skipped", "reason": "MAX_POSTS_PER_RUN reached"})
+            continue
+        cat = topic.get("category")
+        if limits and by_cat.get(cat, 0) >= limits.get(cat, 0):
+            results.append({"topic": topic["topic"], "result": "skipped", "reason": f"category count for {cat} reached"})
             continue
         n_dom = len({s["domain"] for s in topic["sources"]})
         status = POSTER_STATUS  # the poster never publishes; auto-publish belongs to the (future) reviewer
@@ -490,6 +665,7 @@ def publish_all(ctx, api=None, env=None) -> Dict[str, Any]:
         mark_posted(state_path, ext, slug, status)
         freshness.record_history(ctx, article, ext, slug, created.get("id"), False)
         posted += 1
+        by_cat[cat] = by_cat.get(cat, 0) + 1
         results.append({"topic": topic["topic"], "result": "posted", "slug": slug, "id": created.get("id"), **meta})
     out = {"results": results, "gate_refusals": refusals}
     ctx.write("publish", out)

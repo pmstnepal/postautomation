@@ -55,7 +55,8 @@ def test_slug_determinism():
 
 
 SOURCES = [
-    {"publisher": "Reuters", "title": "Story A", "url": "https://reuters.com/a?x=1&y=2", "domain": "reuters.com", "date": "2026-01-02T10:00"},
+    {"publisher": "Reuters", "title": "Story A", "url": "https://reuters.com/a?x=1&y=2", "domain": "reuters.com", "date": "2026-01-02T10:00",
+     "text": "Hello World. Kathmandu quake."},
     {"publisher": "BBC", "title": "Story <B>", "url": "https://bbc.com/b", "domain": "bbc.com", "date": None},
 ]
 

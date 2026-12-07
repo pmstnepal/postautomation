@@ -18,6 +18,7 @@ from typing import Optional
 
 from . import config as cfgmod
 from . import flow
+from . import brief as briefmod
 from . import freshness, media, publisher, source_gatherer, trend_scout, verifier
 from .common import CredentialsError, RunContext, poster_credentials, youtube_key
 from .llm import BudgetExceeded, LLM
@@ -58,6 +59,40 @@ def resolve_request(categories: Optional[str], per_category: Optional[int], max_
     return {"categories": cats, "per_category": n, "cap": cap}
 
 
+MAX_COUNT_PER_CATEGORY, MAX_COUNT_TOTAL = 5, 15
+
+
+def parse_counts(text: str, max_posts: Optional[int] = None) -> dict:
+    """--counts 'entertainment=2,nepal-news=1' -> {counts, categories, per_category: None, cap}. ValueError on any
+    unknown/malformed/duplicate key, a value outside 1..5, or a total above 15."""
+    items = [p.strip() for p in str(text or "").split(",")]
+    if not text or any(not p for p in items):
+        raise ValueError("--counts: expected category=N[,category=N...] (e.g. entertainment=2,nepal-news=1)")
+    counts: dict = {}
+    for p in items:
+        k, sep, v = p.partition("=")
+        k, v = k.strip(), v.strip()
+        if not sep or k not in SITE_CATEGORIES:
+            raise ValueError(f"--counts: bad entry {p!r}; keys must be one of {', '.join(SITE_CATEGORIES)}")
+        if k in counts:
+            raise ValueError(f"--counts: duplicate category {k!r}")
+        if not (v.isascii() and v.isdigit()) or not 1 <= int(v) <= MAX_COUNT_PER_CATEGORY:
+            raise ValueError(f"--counts: {k} must be a whole number 1..{MAX_COUNT_PER_CATEGORY}")
+        counts[k] = int(v)
+    if sum(counts.values()) > MAX_COUNT_TOTAL:
+        raise ValueError(f"--counts: total {sum(counts.values())} is above the limit of {MAX_COUNT_TOTAL}")
+    cap = sum(counts.values())
+    if max_posts is not None:
+        cap = min(cap, max_posts)
+    return {"counts": counts, "categories": list(counts), "per_category": None, "cap": cap}
+
+
+def request_from_legacy(categories, per_category, max_posts=None) -> dict:
+    """--categories/--per-category are converted to counts internally (same behaviour as before)."""
+    r = resolve_request(categories, per_category, max_posts)
+    return dict(r, counts={c: r["per_category"] for c in r["categories"]})
+
+
 def category_counts(requested, gather, write, publish) -> dict:
     """Per requested category: written / posted / refused (write refusals + publish refusals/gate refusals)."""
     cat_of = {t.get("topic"): t.get("category") for t in gather.get("topics", [])}
@@ -79,7 +114,8 @@ def category_counts(requested, gather, write, publish) -> dict:
     return out
 
 
-def write_summary(ctx, llm, exit_code: int, target: Optional[str] = None, flow_rows=None, requested=None) -> None:
+def write_summary(ctx, llm, exit_code: int, target: Optional[str] = None, flow_rows=None, requested=None,
+                  brief=None) -> None:
     """runs/<id>/summary.json: target, spend, posted articles, image source per article, resolve stats, failures."""
     def load(name):
         try:
@@ -108,8 +144,16 @@ def write_summary(ctx, llm, exit_code: int, target: Optional[str] = None, flow_r
            "seo_retry": {k: sum(1 for a in write.get("articles", []) if (a.get("draft") or {}).get("seo_retry", "none") == k)
                          for k in ("none", "fixed", "failed")},
            "articles_written": len(write.get("articles", [])), "write_failures": write.get("failures", [])}
+    bm = next((t.get("brief") for t in gather.get("topics", []) if t.get("brief")), None) or         next((t.get("brief") for t in scout.get("topics", []) if t.get("brief")), None) or (briefmod.meta(brief) if brief else None)
+    if bm:
+        doc.update(brief_id=bm.get("id"), basis=bm.get("basis"), brief_hash=bm.get("hash"), notes_hash=bm.get("notes_hash"))
+    doc["fact_findings"] = [{"topic": a["topic"]["topic"], "findings": (a.get("verification") or {}).get("fact_findings", []),
+                             "removed_unsupported": (a.get("verification") or {}).get("removed_unsupported", [])}
+                            for a in write.get("articles", []) if (a.get("verification") or {}).get("fact_findings")
+                            or (a.get("verification") or {}).get("removed_unsupported")]
     if requested:
-        doc["requested"] = {"categories": requested["categories"], "per_category": requested["per_category"]}
+        doc["requested"] = {"counts": requested["counts"], "categories": requested["categories"],
+                            "per_category": requested.get("per_category")}
         doc["per_category_counts"] = category_counts(requested, gather, write, publish)
     (ctx.run_dir / "summary.json").write_text(json.dumps(doc, indent=2, ensure_ascii=False), encoding="utf-8")
     log.info("summary: %s", {k: v for k, v in doc.items() if k != "fetch_errors"})
@@ -158,6 +202,11 @@ def main(argv=None) -> int:
                     help="subset of nepal-news,entertainment,sports; only these categories are scouted and written")
     ap.add_argument("--per-category", type=int, metavar="N", dest="per_category",
                     help="1..5 topics per selected category (cap for the run = categories x N)")
+    ap.add_argument("--counts", metavar="CAT=N,...",
+                    help="posts per category, e.g. entertainment=2,nepal-news=1,sports=1 (each 1..5, total <= 15); "
+                    "exclusive with --categories/--per-category/--brief")
+    ap.add_argument("--brief", metavar="BRIEF_ID", help="'My story' mode: build ONE article from briefs/<BRIEF_ID>/ "
+                    "(exclusive with --categories/--per-category)")
     ap.add_argument("--max-posts", type=int, metavar="N", help="override max_articles_per_run (first live test: 1)")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -174,14 +223,28 @@ def main(argv=None) -> int:
         if args.max_posts < 1:
             ap.error("--max-posts must be >= 1")
         overrides["max_articles_per_run"] = args.max_posts
-    requested = None
-    if args.categories is not None or args.per_category is not None:
+    if args.counts is not None and (args.categories is not None or args.per_category is not None
+                                    or args.brief is not None):
+        ap.error("--counts cannot be combined with --categories/--per-category/--brief")   # exit 2
+    if args.brief is not None and (args.categories is not None or args.per_category is not None):
+        ap.error("--brief cannot be combined with --categories/--per-category")   # exit 2
+    brief = None
+    if args.brief is not None:
         try:
-            requested = resolve_request(args.categories, args.per_category, args.max_posts)
+            brief = briefmod.load_brief(ROOT, args.brief)
+        except briefmod.BriefError as e:
+            log.error("%s", e)
+            return EXIT_INPUT
+        overrides["max_articles_per_run"] = 1
+    requested = None
+    if args.counts is not None or args.categories is not None or args.per_category is not None:
+        try:
+            requested = (parse_counts(args.counts, args.max_posts) if args.counts is not None
+                         else request_from_legacy(args.categories, args.per_category, args.max_posts))
         except ValueError as e:
             ap.error(str(e))   # exit 2
         overrides["categories"] = requested["categories"]
-        overrides["per_category"] = requested["per_category"]
+        overrides["category_counts"] = requested["counts"]
         overrides["max_articles_per_run"] = requested["cap"]
         overrides["max_candidates"] = max(int(cfgmod.load_config(args.profile)["max_candidates"]),
                                           min(150, 15 * requested["cap"]))
@@ -227,7 +290,11 @@ def main(argv=None) -> int:
             flow.check_inputs(ctx, n)
             log.info("stage %d: %s", n, name)
             flog.begin(name)
-            if name == "scout":
+            if name == "scout" and brief is not None:
+                # the topic is the owner's brief (nothing to scout); the stage still runs and writes scout.json
+                ctx.write("scout", {"candidates": [], "topics": [briefmod.scout_topic(brief)], "fetch_errors": [],
+                                    "candidate_counts": {"brief": 1}})
+            elif name == "scout":
                 trend_scout.run(ctx, youtube_key() if cfg["youtube"]["enabled"] else None)
             elif name == "gather":
                 source_gatherer.run(ctx)
@@ -256,7 +323,7 @@ def main(argv=None) -> int:
     except StageInputError as e:
         log.error("%s", e)
         code = EXIT_INPUT
-    write_summary(ctx, llm, code, args.target, flog.rows, requested)
+    write_summary(ctx, llm, code, args.target, flog.rows, requested, brief)
     log.info("done; artifacts in %s (spent ~$%.4f)", run_dir, llm.spent)
     return code
 

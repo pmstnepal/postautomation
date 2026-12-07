@@ -205,7 +205,8 @@ def test_out_of_window_logs_error(monkeypatch, caplog):
 def test_poster_sends_pending_even_in_auto_mode(tmp_path, caplog):
     c = cfg(approval_mode="auto")  # dry_run default true -> preview only
     ctx = RunContext("a", c, tmp_path)
-    src = [{"publisher": "Reuters", "title": "A", "url": "https://reuters.com/a", "domain": "reuters.com", "date": None},
+    src = [{"publisher": "Reuters", "title": "A", "url": "https://reuters.com/a", "domain": "reuters.com", "date": None,
+            "text": "Kathmandu quake."},
            {"publisher": "BBC", "title": "B", "url": "https://bbc.com/b", "domain": "bbc.com", "date": None}]
     art = {"topic": {"topic": "T", "category": "news", "sources": src},
            "draft": {"title": "Hello", "excerpt": "Kathmandu quake", "html": "<p>Kathmandu quake.</p>", "problems": [],
@@ -278,7 +279,7 @@ def test_scout_handles_null_score_and_malformed_topics():
 
 GATHER_TOPIC = {"topic": "T", "focus_keyword": "k", "category": "news", "search_query": "q",
                 "sources": [{"publisher": "Reuters", "domain": "reuters.com", "url": "https://reuters.com/a",
-                             "date": None, "text": "Quake killed 12 people in Kathmandu."}]}
+                             "date": None, "text": "Quake killed 12 people in Kathmandu. Damage reached 900 million dollars."}]}
 
 
 class FakeLLM:

@@ -8,7 +8,7 @@ import socket
 import time
 from collections import Counter
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urljoin, urlparse
 
 import feedparser
@@ -18,6 +18,7 @@ from bs4 import BeautifulSoup
 from .common import (allow_key, allow_lookup, fetch_feed, host_of, is_google_news_host, redact_url,
                      registrable_domain)
 from . import syndication
+from .config import category_limits
 from .trend_scout import edition_params, google_news_rss_url, hl_for
 
 log = logging.getLogger(__name__)
@@ -394,7 +395,8 @@ def extract_source(url: str, html: str, token_cap: int) -> Optional[Dict[str, An
 def gather_topic(topic: Dict[str, Any], cfg: Dict[str, Any], allow: Dict[str, int],
                  fetch=fetch_html, news_search=None, stats: Optional[Dict[str, int]] = None,
                  publisher_index: Optional[PublisherIndex] = None, decode=None,
-                 rejected: Optional[Counter] = None, seen: Optional[list] = None) -> Optional[Dict[str, Any]]:
+                 rejected: Optional[Counter] = None, seen: Optional[list] = None,
+                 seed: Optional[List[Dict[str, Any]]] = None) -> Optional[Dict[str, Any]]:
     """Return topic with `sources` (>= min_sources independent domains) or None."""
     editions = list(cfg.get("google_news_editions") or ["US:en"])
     if news_search is None:
@@ -410,7 +412,9 @@ def gather_topic(topic: Dict[str, Any], cfg: Dict[str, Any], allow: Dict[str, in
 
     max_groups = int(cfg["max_sources_per_topic"])
     max_fetch = max_groups * 3   # wire copies are fetched too, so allow a few extra fetches
-    fetched, domains, groups = [], set(), []
+    fetched = list(seed or [])   # brief links (already fetched, allowlisted) count like any other source
+    domains = {registrable_domain(x["url"]) for x in fetched}
+    groups = syndication.group_sources(fetched) if fetched else []
     for tier, url, pub in cands:
         dom = registrable_domain(url)
         if dom in domains:
@@ -449,6 +453,53 @@ def gather_topic(topic: Dict[str, Any], cfg: Dict[str, Any], allow: Dict[str, in
                 independent_groups=len(sources), fetched_sources=len(fetched))
 
 
+def brief_link_sources(b: Dict[str, Any], cfg: Dict[str, Any], allow, fetch=fetch_html, require_allowed=True):
+    """Fetch the brief's links through the SSRF-guarded fetch. research: only allowlisted domains (<= max tier);
+    original: any reachable link may support the notes. Unreachable links are skipped."""
+    out = []
+    for u in b["links"]:
+        tier = tier_for(u, allow, int(cfg["max_trust_tier"]))
+        if require_allowed and tier is None:
+            continue
+        try:
+            final, html = fetch(u)
+            tier = tier_for(final, allow, int(cfg["max_trust_tier"]))
+            if require_allowed and tier is None:
+                continue
+            s = extract_source(final, html, int(cfg["source_token_cap"]))
+        except Exception as ex:
+            log.info("brief link skipped %s: %s", redact_url(u), ex)
+            continue
+        if s:
+            s["tier"] = tier if tier is not None else 9
+            s["publisher"] = s.get("publisher") or registrable_domain(final)
+            s["from_brief"] = True
+            s["allowlisted"] = tier is not None and tier <= int(cfg["max_trust_tier"])
+            s["url"] = u   # the owner's link, as given (footer + reviewer compare against it)
+            out.append(s)
+    return out
+
+
+def gather_brief_topic(ctx, t, cfg, allow, stats, pindex, rejected, seen, fetch=fetch_html, news_search=None):
+    from . import brief as briefmod
+    b = briefmod.load_for_topic(ctx.root, t)
+    if b["basis"] == "original":
+        links = brief_link_sources(b, cfg, allow, fetch, require_allowed=False)
+        # the owner's notes are the evidence; only ALLOWLISTED links count as extra evidence (and reach the footer);
+        # other links are background context for the writer, never support
+        ok = [x for x in links if x.pop("allowlisted", False)]
+        bg = [{"url": x["url"], "publisher": x.get("publisher"), "text": x.get("text", "")[:2000]}
+              for x in links if x not in ok]
+        return dict(t, sources=[briefmod.notes_source(b)] + ok, brief_background=bg, syndication_groups=[],
+                    independent_groups=1, fetched_sources=len(ok))
+    seed = brief_link_sources(b, cfg, allow, fetch, require_allowed=True)
+    g = gather_topic(t, cfg, allow, fetch=fetch, news_search=news_search, stats=stats, publisher_index=pindex,
+                     rejected=rejected, seen=seen, seed=seed)
+    if g is not None:
+        g["brief_notes"] = b["details"]
+    return g
+
+
 def search_editions(query: str, hours: int, editions: list) -> list:
     """Google News RSS entries for every configured edition ('US:en', 'NP:en'), merged and de-duplicated by
     link (per-edition cap 25). One edition failing does not lose the others unless all fail."""
@@ -480,15 +531,18 @@ def run(ctx) -> Dict[str, Any]:
     rejected: Counter = Counter()
     candidate_sources: Dict[str, list] = {}
     reset_decoder()
-    per_cat = int(cfg["per_category"]) if cfg.get("per_category") else None
+    limits = category_limits(cfg)
     n_cat: Counter = Counter()
     for t in ctx.read("scout")["topics"]:
-        if per_cat and n_cat[t.get("category")] >= per_cat:
+        if limits and n_cat[t.get("category")] >= limits.get(t.get("category"), 0):
             continue
         seen: list = []
         candidate_sources[t.get("topic", "")] = seen
         try:
-            g = gather_topic(t, cfg, allow, stats=stats, publisher_index=pindex, rejected=rejected, seen=seen)
+            if t.get("brief"):
+                g = gather_brief_topic(ctx, t, cfg, allow, stats, pindex, rejected, seen)
+            else:
+                g = gather_topic(t, cfg, allow, stats=stats, publisher_index=pindex, rejected=rejected, seen=seen)
         except Exception as e:  # e.g. Google News RSS unreachable: record and move on
             msg = f"{type(e).__name__}: {redact_url(str(e))}"
             log.warning("gather failed for %r: %s", t.get("topic"), msg)

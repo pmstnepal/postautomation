@@ -4,7 +4,7 @@ from pathlib import Path
 from pipeline import config as cfgmod, publisher, verifier
 from pipeline.common import RunContext
 
-SRC = [{"url": "https://www.kathmandupost.com/a", "domain": "kathmandupost.com", "publisher": "The Kathmandu Post", "text": "t"}]
+SRC = [{"url": "https://www.kathmandupost.com/a", "domain": "kathmandupost.com", "publisher": "The Kathmandu Post", "text": "t 10 men 20 women 30 kids"}]
 
 
 def c(i, v, idx=(0,), note="n"):

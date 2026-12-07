@@ -1,0 +1,657 @@
+"""Core facts check (owner rule 2026-12-07): verify names, locations, numbers, quotes, dates and times of an article
+against its sources (or, in brief/original mode, the owner's notes + brief links). ONE implementation used by the
+writer (facts table), the verifier, the publish gate and the reviewer. Deterministic: the model never converts dates or
+times and never decides whether a name/place/number matches.
+
+Findings: {kind: name|place|number|quote|time|date, severity: refuse|variant, where, found, expected, message}.
+  variant = same entity spelled differently from the source (names/places): fixable to the source spelling.
+  refuse  = not in the sources / wrong value (numbers, quotes, unsourced place or name, wrong time conversion).
+Ignored as noise: lone digits 0-9, spelled numbers <= 10, years 1900-2100 (dates are nepali_dates' job), single capitalised
+words (only multi-token name spans are checked), acronym-only spans.
+"""
+import re
+import unicodedata
+from datetime import date, datetime, time, timezone
+from decimal import Decimal, InvalidOperation
+from functools import lru_cache
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+import yaml
+
+from . import nepali_dates
+
+PLACES_PATH = Path(__file__).resolve().parent.parent / "config" / "places.yaml"
+KEYWORD_MAP_PATH = Path(__file__).resolve().parent.parent / "config" / "keyword_map.yaml"
+BRAND = ("PMST US-Nepal", "PMST", "US-Nepal")
+JW_VARIANT = 0.92
+HEADLINE_FIELDS = ("title", "seoTitle")
+
+# ---- normalisation ---------------------------------------------------------------------------------------------
+
+_DEV_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
+_QUOTE_MAP = str.maketrans({"“": '"', "”": '"', "„": '"', "«": '"', "»": '"', "‘": "'", "’": "'", "‚": "'", "`": "'"})
+
+
+def _is_dev(ch: str) -> bool:
+    return "ऀ" <= ch <= "ॿ"
+
+
+def normalize(s: Any) -> str:
+    """NFC, case-fold, Latin diacritics stripped (Devanagari marks kept), punctuation -> space, whitespace collapsed."""
+    t = unicodedata.normalize("NFC", str(s if s is not None else "")).translate(_QUOTE_MAP).translate(_DEV_DIGITS)
+    out = []
+    for ch in t.casefold():
+        if _is_dev(ch):
+            out.append(ch)
+        elif ch.isalnum():
+            out.append("".join(c for c in unicodedata.normalize("NFKD", ch) if not unicodedata.combining(c)))
+        else:
+            out.append(" ")
+    return re.sub(r"\s+", " ", "".join(out)).strip()
+
+
+def _has(hay: str, needle: str) -> bool:
+    return bool(needle) and re.search(r"(?<!\w)" + re.escape(needle) + r"(?!\w)", hay) is not None
+
+
+def jaro_winkler(a: str, b: str) -> float:
+    if a == b:
+        return 1.0
+    la, lb = len(a), len(b)
+    if not la or not lb:
+        return 0.0
+    rng = max(max(la, lb) // 2 - 1, 0)
+    ma, mb = [False] * la, [False] * lb
+    m = 0
+    for i, ca in enumerate(a):
+        for j in range(max(0, i - rng), min(lb, i + rng + 1)):
+            if not mb[j] and b[j] == ca:
+                ma[i] = mb[j] = True
+                m += 1
+                break
+    if not m:
+        return 0.0
+    t, k = 0, 0
+    for i in range(la):
+        if ma[i]:
+            while not mb[k]:
+                k += 1
+            if a[i] != b[k]:
+                t += 1
+            k += 1
+    jaro = (m / la + m / lb + (m - t / 2) / m) / 3
+    p = 0
+    for x, y in zip(a[:4], b[:4]):
+        if x != y:
+            break
+        p += 1
+    return jaro + p * 0.1 * (1 - jaro)
+
+
+# ---- gazetteer + spelling equivalences ---------------------------------------------------------------------------
+
+@lru_cache(maxsize=1)
+def gazetteer() -> Tuple[Tuple[str, str, str], ...]:
+    """((normalized alias, canonical, display alias), ...) longest alias first."""
+    try:
+        data = (yaml.safe_load(PLACES_PATH.read_text(encoding="utf-8")) or {}).get("places") or {}
+    except (OSError, yaml.YAMLError):
+        data = {}
+    rows = []
+    for canon, aliases in data.items():
+        for al in [canon] + list(aliases or []):
+            n = normalize(al)
+            if n:
+                rows.append((n, canon, str(al)))
+    rows.sort(key=lambda r: -len(r[0]))
+    return tuple(rows)
+
+
+@lru_cache(maxsize=1)
+def spelling_equivalences() -> Dict[str, str]:
+    """normalized variant -> canonical spelling, from config/keyword_map.yaml 'spellings' (all categories)."""
+    out: Dict[str, str] = {}
+    try:
+        data = yaml.safe_load(KEYWORD_MAP_PATH.read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        return out
+    for sec in data.values():
+        for k, v in ((sec or {}).get("spellings") or {}).items():
+            if normalize(k) != normalize(v):
+                out[normalize(k)] = str(v)
+    return out
+
+
+def find_places(text: str) -> List[Tuple[str, str]]:
+    """[(canonical, alias as written)] for gazetteer places in text (longest match first, no overlaps)."""
+    taken = normalize(text)
+    found = []
+    for alias_n, canon, disp in gazetteer():
+        if _has(taken, alias_n):
+            found.append((canon, disp))
+            taken = re.sub(r"(?<!\w)" + re.escape(alias_n) + r"(?!\w)", " # ", taken)
+    return found
+
+
+# ---- numbers ---------------------------------------------------------------------------------------------------
+
+_UNITS = {"zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
+          "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15, "sixteen": 16,
+          "seventeen": 17, "eighteen": 18, "nineteen": 19, "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50,
+          "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90}
+_MULT = {"hundred": 100, "thousand": 1000, "lakh": 100000, "lakhs": 100000, "million": 10**6, "crore": 10**7,
+         "crores": 10**7, "billion": 10**9, "k": 1000}
+_WORD_NUM = re.compile(r"\b(?:(?:%s)(?:[\s-]+(?:and\s+)?)?)+\b" % "|".join(sorted([*_UNITS, *[m for m in _MULT if m != "k"]],
+                                                                                 key=len, reverse=True)), re.I)
+_DIGIT_NUM = re.compile(
+    r"(?<![\w.,])(?:[$₹€£]|Rs\.?\s?|NPR\s?|USD\s?)?(?P<n>\d{1,3}(?:,\d{2,3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
+    r"(?:\s?(?P<m>million|billion|thousand|lakhs?|crores?|k)\b)?(?P<pct>\s?%)?", re.I)
+_YEAR = range(1900, 2101)
+
+
+def _num_token(v: Decimal) -> str:
+    return format(v.normalize(), "f")
+
+
+def _words_to_value(words: str) -> Optional[Decimal]:
+    total, cur, seen = 0, 0, False
+    for w in re.split(r"[\s-]+", words.lower().strip()):
+        if w in _UNITS:
+            cur += _UNITS[w]
+            seen = True
+        elif w in _MULT:
+            if w == "hundred":
+                cur = max(cur, 1) * 100
+            else:
+                total += max(cur, 1) * _MULT[w]
+                cur = 0
+            seen = True
+    return Decimal(total + cur) if seen else None
+
+
+def extract_numbers(text: str) -> List[Dict[str, str]]:
+    """[{raw, value}]. 1,000 == 1000 == one thousand; 66 == sixty-six; 5 million == 5,000,000; % is ignored for matching."""
+    t = str(text or "").translate(_DEV_DIGITS)
+    out, used = [], []
+    for m in _DIGIT_NUM.finditer(t):
+        try:
+            v = Decimal(m.group("n").replace(",", ""))
+        except InvalidOperation:
+            continue
+        raw = m.group(0).strip()
+        if m.group("m"):
+            v *= _MULT[m.group("m").lower()]
+        if v == v.to_integral() and int(v) in _YEAR and not m.group("m") and "," not in raw and not m.group("pct"):
+            continue
+        if v < 10 and not m.group("pct") and raw[0].isdigit():
+            near = t[max(0, m.start() - 3):m.end() + 3]
+            if not re.search(r"\d\s?[-–]\s?\d", near):    # lone digits are noise; scores like 3-1 are kept
+                continue
+        out.append({"raw": raw, "value": _num_token(v)})
+        used.append((m.start(), m.end()))
+    for m in _WORD_NUM.finditer(t):
+        if any(a <= m.start() < b for a, b in used):
+            continue
+        v = _words_to_value(m.group(0))
+        if v is not None and v > 10:
+            out.append({"raw": m.group(0).strip(), "value": _num_token(v)})
+    return out
+
+
+# ---- times -----------------------------------------------------------------------------------------------------
+
+ZONES = {"NPT": "Asia/Kathmandu", "NST": "Asia/Kathmandu", "ET": "America/New_York", "EST": "America/New_York",
+         "EDT": "America/New_York", "CT": "America/Chicago", "CST": "America/Chicago", "CDT": "America/Chicago",
+         "PT": "America/Los_Angeles", "PST": "America/Los_Angeles", "PDT": "America/Los_Angeles", "UTC": "UTC",
+         "GMT": "UTC"}
+ZONE_GROUP = {"NPT": "NPT", "NST": "NPT", "ET": "ET", "EST": "ET", "EDT": "ET", "CT": "CT", "CST": "CT", "CDT": "CT",
+              "PT": "PT", "PST": "PT", "PDT": "PT", "UTC": "UTC", "GMT": "UTC"}
+_ZONE_RE = r"(?:\s*(?P<z>NPT|NST|EST|EDT|ET|CST|CDT|CT|PST|PDT|PT|UTC|GMT)\b)?"
+_TIME_RES = [
+    re.compile(r"(?<![\d:.-])(?P<h>\d{1,2})(?::(?P<m>\d{2}))?\s?(?P<ap>[ap])\.?m\.?" + _ZONE_RE, re.I),
+    re.compile(r"(?<![\d:.TZ-])(?P<h>[01]?\d|2[0-3]):(?P<m>[0-5]\d)(?!\s?[ap]\.?m)(?![\d:])" + _ZONE_RE),
+    re.compile(r"(?<![\d:])(?P<h>\d{1,2})(?::(?P<m>\d{2}))?\s?बजे" + _ZONE_RE),
+]
+
+
+def extract_times(text: str) -> List[Dict[str, Any]]:
+    """[{raw, h (0-23), m, zone, ambig}] - ambig = Nepali 'बजे' time without am/pm (compared modulo 12)."""
+    t = str(text or "").translate(_DEV_DIGITS)
+    out, spans = [], []
+    for rx in _TIME_RES:
+        for m in rx.finditer(t):
+            if any(a <= m.start() < b for a, b in spans):
+                continue
+            h, mi = int(m.group("h")), int(m.group("m") or 0)
+            ap = (m.groupdict().get("ap") or "").lower()
+            if ap:
+                if not 1 <= h <= 12:
+                    continue
+                h = h % 12 + (12 if ap == "p" else 0)
+            elif h > 23:
+                continue
+            out.append({"raw": m.group(0).strip(), "h": h, "m": mi, "zone": (m.group("z") or "").upper() or None,
+                        "ambig": "बजे" in m.group(0), "start": m.start(), "end": m.end()})
+            spans.append((m.start(), m.end()))
+    out.sort(key=lambda x: x["start"])
+    return out
+
+
+def _tz(label: str):
+    from zoneinfo import ZoneInfo
+    return ZoneInfo(ZONES[label.upper()])
+
+
+def convert_time(h: int, m: int, from_zone: str, to_zone: str, on: date) -> Tuple[int, int, int]:
+    """(hour, minute, day_offset) of h:m on date `on` in from_zone, expressed in to_zone (DST-aware via zoneinfo)."""
+    src = datetime.combine(on, time(h, m), tzinfo=_tz(from_zone))
+    dst = src.astimezone(_tz(to_zone))
+    return dst.hour, dst.minute, (dst.date() - on).days
+
+
+def fmt_clock(h: int, m: int) -> str:
+    return f"{(h % 12) or 12}:{m:02d} {'pm' if h >= 12 else 'am'}"
+
+
+def format_pair(h: int, m: int, from_zone: str, on: date, to_zone: str = "ET") -> str:
+    """'7:00 pm NPT (8:15 am ET)' - the only wording the writer may use for a converted time."""
+    th, tm, off = convert_time(h, m, from_zone, to_zone, on)
+    tail = {0: "", 1: ", next day", -1: ", previous day"}.get(off, "")
+    return f"{fmt_clock(h, m)} {ZONE_GROUP[from_zone.upper()]} ({fmt_clock(th, tm)} {ZONE_GROUP[to_zone.upper()]}{tail})"
+
+
+def _same_clock(a_h: int, a_m: int, a_ambig: bool, b_h: int, b_m: int, b_ambig: bool) -> bool:
+    if a_m != b_m:
+        return False
+    return (a_h % 12 == b_h % 12) if (a_ambig or b_ambig) else a_h == b_h
+
+
+# ---- facts of one text -----------------------------------------------------------------------------------------
+
+_LEAD_TOKENS = {"the", "a", "an", "in", "on", "at", "by", "for", "from", "with", "after", "before", "during", "according",
+                "meanwhile", "however", "but", "and", "this", "that", "these", "those", "while", "when", "as", "if",
+                "his", "her", "their", "its", "our", "we", "he", "she", "they", "it", "also", "later", "earlier",
+                "prime", "minister", "president", "chief", "dr", "mr", "mrs", "ms", "police", "officials", "official",
+                "sir", "former", "senior", "mayor", "coach", "captain", "monday", "tuesday", "wednesday", "thursday",
+                "friday", "saturday", "sunday", "january", "february", "march", "april", "may", "june", "july",
+                "august", "september", "october", "november", "december", "update", "nepal", "nepali", "us", "american",
+                "nepalese", "why", "what", "how", "who", "here", "photo", "source", "sources", "to", "of", "not"}
+_GENERIC_ORG = {"valley", "metropolitan", "city", "district", "university", "airport", "council", "committee", "ministry",
+                "government", "municipality", "association", "board", "bank", "court", "police", "hospital", "school",
+                "college", "stadium", "ground", "cricket", "football", "team", "national", "club", "league", "cup",
+                "festival", "temple", "center", "centre", "department", "office", "commission", "party", "community"}
+_TOK = r"(?:[A-Z][A-Za-z'’-]*|[A-Z]\.)"
+_NAME_RE = re.compile(r"\b" + _TOK + r"(?:[ \t]+(?:(?:bin|de|van|von|al|ul|el|ibn)[ \t]+)?" + _TOK + r")+")
+_DEV_TITLES = ("श्री", "डा.", "प्रधानमन्त्री", "मन्त्री", "राष्ट्रपति", "अध्यक्ष", "सभापति", "महासचिव", "कप्तान",
+               "प्रशिक्षक", "गायक", "गायिका", "अभिनेता", "अभिनेत्री", "निर्देशक", "सांसद", "मेयर")
+_DEV_NAME = re.compile(r"(?:%s)\s+((?:[ऀ-ॿ]+\s?){1,3})" % "|".join(re.escape(x) for x in _DEV_TITLES))
+_QUOTE_RES = [re.compile(r"“([^”]{3,}?)”"), re.compile(r'"([^"]{3,}?)"'), re.compile(r"«([^»]{3,}?)»")]
+_POSTPOS = ("लाई", "ले", "को", "का", "की", "मा", "बाट", "सँग", "देखि", "हरू", "हरु")
+
+
+def extract_names(text: str) -> List[str]:
+    """Capitalised multi-token Latin spans (title words/sentence openers trimmed, pure places excluded) plus Devanagari
+    spans that follow a title word."""
+    names, t = [], str(text or "")
+    for m in _NAME_RE.finditer(t):
+        toks = m.group(0).split()
+        while toks and toks[0].lower().strip(".") in _LEAD_TOKENS:
+            toks.pop(0)
+        while toks and toks[-1].lower().strip(".") in _LEAD_TOKENS:
+            toks.pop()
+        if len(toks) < 2:
+            continue
+        span = " ".join(toks)
+        pl = find_places(span)
+        if pl and len(normalize(span).split()) <= len(normalize(pl[0][1]).split()):
+            continue   # the span is just a place
+        if re.fullmatch(r"[A-Z]{2,}(?:\s+[A-Z]{2,})*", span):
+            continue   # acronym-only spans (ANFA, ICC)
+        if span not in names:
+            names.append(span)
+    for m in _DEV_NAME.finditer(t):
+        words = m.group(1).split()
+        if words and words[-1] in _POSTPOS:
+            words.pop()
+        elif words:
+            for suf in _POSTPOS:
+                if words[-1].endswith(suf) and len(words[-1]) > len(suf) + 1:
+                    words[-1] = words[-1][: -len(suf)]
+                    break
+        if words and " ".join(words) not in names:
+            names.append(" ".join(words))
+    return names
+
+
+def extract_quotes(text: str) -> List[str]:
+    out = []
+    for rx in _QUOTE_RES:
+        for m in rx.finditer(str(text or "")):
+            q = m.group(1).strip()
+            if len(q.split()) >= 2 and q not in out:
+                out.append(q)
+    return out
+
+
+def extract_facts(text: str, lang: str = "en") -> Dict[str, Any]:
+    """names, locations (canonical), numbers, quotes, dates, times of one text."""
+    places = find_places(text)
+    dates, times = nepali_dates.detect_dates(str(text or "")), extract_times(text)
+    numtext = str(text or "")
+    for frag in sorted({d["text"] for d in dates} | {t["raw"] for t in times}, key=len, reverse=True):
+        numtext = numtext.replace(frag, " ")   # digits of dates and clock times are not 'numbers'
+    return {"names": extract_names(text), "locations": list(dict.fromkeys(c for c, _ in places)),
+            "location_spellings": [d for _, d in places], "numbers": extract_numbers(numtext), "quotes": extract_quotes(text),
+            "dates": dates, "times": times}
+
+
+# ---- corpus (the sources) ------------------------------------------------------------------------------------------
+
+def event_dates(texts: Iterable[str]) -> List[date]:
+    out: List[date] = []
+    for t in texts:
+        for r in nepali_dates.detect_dates(str(t)):
+            try:
+                if r.get("calendar") == "AD" and r.get("y") and r.get("m") and r.get("d"):
+                    out.append(date(int(r["y"]), int(r["m"]), int(r["d"])))
+            except (ValueError, TypeError):
+                pass
+        for m in re.finditer(r"(20\d\d)-(\d\d)-(\d\d)", str(t)):
+            try:
+                out.append(date(int(m.group(1)), int(m.group(2)), int(m.group(3))))
+            except ValueError:
+                pass
+    out = list(dict.fromkeys(out))
+    return out or [datetime.now(timezone.utc).date()]
+
+
+class Corpus:
+    def __init__(self, texts: Iterable[str], exempt: str = ""):
+        self.texts = [str(t or "") for t in texts]
+        self.norm = normalize(" ".join(self.texts + [exempt]))
+        facts = [extract_facts(t) for t in self.texts]
+        self.names = [n for f in facts for n in f["names"]]
+        self.name_norms = [normalize(n) for n in self.names]
+        self.place_spellings: Dict[str, List[str]] = {}
+        for c, d in find_places(" ".join(self.texts)):
+            self.place_spellings.setdefault(c, []).append(d)
+        for t in self.texts:
+            for c, d in find_places(t):
+                if d not in self.place_spellings.setdefault(c, []):
+                    self.place_spellings[c].append(d)
+        self.places = set(self.place_spellings)
+        self.numbers = {n["value"] for f in facts for n in f["numbers"]}
+        self.number_raws = [n["raw"] for f in facts for n in f["numbers"]]
+        self.quotes = [q for f in facts for q in f["quotes"]]
+        self.times = [t for f in facts for t in f["times"]]
+        self.dates = event_dates(self.texts)
+
+
+def corpus_for_sources(sources: List[Dict[str, Any]], extra: Iterable[str] = (), exempt: str = "") -> Corpus:
+    texts = [f"{s.get('text', '')} {s.get('title', '')} {s.get('date') or ''} {s.get('publisher') or ''}" for s in sources]
+    return Corpus(texts + list(extra), exempt)
+
+
+def exempt_text(topic: Dict[str, Any], cfg: Optional[Dict[str, Any]] = None) -> str:
+    """Names the article may use without a source: our brand, configured publisher names, the title of the earlier article
+    a follow-up links to. NOT the topic/focus keyword (model- or owner-chosen text must not whitelist names)."""
+    fu = topic.get("follow_up") or {}
+    pubs = [str(v) for v in ((cfg or {}).get("publisher_names") or {}).values()]
+    return " ".join(list(BRAND) + pubs + [str(fu.get("prior_title", ""))])
+
+
+def corpus_for_topic(topic: Dict[str, Any], cfg: Optional[Dict[str, Any]] = None) -> Corpus:
+    return corpus_for_sources(topic.get("sources") or [], exempt=exempt_text(topic, cfg))
+
+
+# ---- matching -------------------------------------------------------------------------------------------------
+
+def match_name(name: str, c: Corpus) -> Tuple[str, Optional[str]]:
+    """('exact', None) | ('variant', source spelling: safe to repair) | ('similar', source name: looks alike but may be
+    another person, never repaired) | ('missing', None)."""
+    n = normalize(name)
+    if not n or _has(c.norm, n):
+        return "exact", None
+    toks = n.split()
+    if any(set(toks) <= set(s.split()) for s in c.name_norms if s):
+        return "exact", None
+    if any(w in _GENERIC_ORG for w in toks) and all(_has(c.norm, w) for w in toks):
+        return "exact", None
+    eq = spelling_equivalences().get(n)
+    if eq and _has(c.norm, normalize(eq)):
+        return "variant", eq
+    cands = {}   # source names within <= 2 surname edits (surname >= 5 letters, other tokens identical)
+    for raw, sn in zip(c.names, c.name_norms):
+        st = sn.split()
+        if len(st) == len(toks) and st[:-1] == toks[:-1] and len(st[-1]) >= 5 and len(toks[-1]) >= 5 \
+                and _edit_distance(toks[-1], st[-1]) <= 2:
+            cands.setdefault(sn, raw)
+    if len(cands) == 1:   # SAFE variant only when unambiguous AND the consonant skeletons agree (vowel/doubling spelling)
+        sn, raw = next(iter(cands.items()))
+        if _skeleton(sn.split()[-1]) == _skeleton(toks[-1]):
+            return "variant", raw
+    if cands:   # ambiguous or consonants differ: possibly another person, never auto-repaired
+        return "similar", " / ".join(cands.values())
+    best, best_s = None, 0.0   # anything else that merely looks alike may be a DIFFERENT person: never auto-repaired
+    for raw, sn in zip(c.names, c.name_norms):
+        if sn and sn[0] == n[0]:
+            sc = jaro_winkler(n, sn)
+            if sc > best_s:
+                best, best_s = raw, sc
+    if best and best_s >= JW_VARIANT:
+        return "similar", best
+    return "missing", None
+
+
+def _skeleton(w: str) -> str:
+    """Consonant skeleton: vowels a/e/i/o/u dropped (y kept), doubled letters collapsed."""
+    return re.sub(r"(.)\1+", r"\1", re.sub(r"[aeiou]", "", w.lower()))
+
+
+def _edit_distance(a: str, b: str) -> int:
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
+def _quote_ok(q: str, c: Corpus) -> bool:
+    parts = [p for p in re.split(r"\s*(?:\.\.\.|…|\[\.\.\.\])\s*", q) if normalize(p)]
+    return bool(parts) and all(_has(c.norm, normalize(p)) for p in parts)
+
+
+def _time_ok(t: Dict[str, Any], c: Corpus) -> Tuple[bool, Optional[str]]:
+    """(ok, expected converted value when a zone label was given but the value is wrong)."""
+    tz = ZONE_GROUP.get(t["zone"] or "")
+    for s in c.times:
+        sz = ZONE_GROUP.get(s["zone"] or "")
+        if _same_clock(t["h"], t["m"], t["ambig"], s["h"], s["m"], s["ambig"]) and (tz is None or sz is None or tz == sz):
+            return True, None
+    expected = None
+    if tz:
+        for s in c.times:
+            sz = ZONE_GROUP.get(s["zone"] or "")
+            if not sz or sz == tz:
+                continue
+            for on in c.dates:
+                h, m, _off = convert_time(s["h"], s["m"], sz, tz, on)
+                if _same_clock(t["h"], t["m"], t["ambig"], h, m, s["ambig"]):
+                    return True, None
+                expected = expected or f"{fmt_clock(h, m)} {tz}"
+    return False, expected
+
+
+def plain_text(html: str) -> str:
+    """Article text for checking: sources footer and figures (captions are checked separately) removed."""
+    from bs4 import BeautifulSoup
+    soup = BeautifulSoup(html or "", "lxml")
+    for el in soup.select("section.pmst-sources, figure"):
+        el.decompose()
+    return soup.get_text(" ")
+
+
+def check_fields(fields: Dict[str, Any], c: Corpus, include_dates: bool = True) -> List[Dict[str, Any]]:
+    """Findings for every checked field {where: text-or-html-or-list}. Empty list = every fact verified."""
+    findings: List[Dict[str, Any]] = []
+    seen = set()
+
+    def add(kind, sev, where, found, expected, msg):
+        if (kind, found) in seen:
+            return
+        seen.add((kind, found))
+        findings.append({"kind": kind, "severity": sev, "where": where, "found": found, "expected": expected,
+                         "message": msg})
+
+    texts = {}
+    for where, val in fields.items():
+        txt = " ".join(map(str, val)) if isinstance(val, (list, tuple)) else str(val or "")
+        texts[where] = plain_text(txt) if "<" in txt else txt
+    for where, txt in texts.items():
+        if not txt.strip():
+            continue
+        f = extract_facts(txt)
+        for q in f["quotes"]:
+            if not _quote_ok(q, c):
+                add("quote", "refuse", where, q, None, f"quote in {where} is not verbatim in the sources: {q[:80]!r}")
+        for n in f["names"]:
+            verdict, exp = match_name(n, c)
+            if verdict != "exact" and where in HEADLINE_FIELDS and all(_has(c.norm, w) for w in normalize(n).split()):
+                verdict, exp = "exact", None   # Title Case headlines: capitalised words that all occur in the sources
+            if verdict == "variant":
+                add("name", "variant", where, n, exp, f"name {n!r} in {where} is spelled differently in the sources ({exp!r})")
+            elif verdict == "similar":
+                add("name", "refuse", where, n, exp, f"name {n!r} in {where} is not in the sources (the sources have {exp!r}: "
+                    f"possibly a different person, not auto-corrected)")
+            elif verdict == "missing":
+                add("name", "refuse", where, n, None, f"name {n!r} in {where} is not in the sources")
+        for canon, alias in dict.fromkeys(find_places(txt)):
+            if canon not in c.places:
+                add("place", "refuse", where, alias, None, f"place {alias!r} in {where} is not in the sources")
+            elif normalize(alias) not in {normalize(x) for x in c.place_spellings.get(canon, [])}:
+                exp = c.place_spellings[canon][0]
+                add("place", "variant", where, alias, exp, f"place {alias!r} in {where} is spelled {exp!r} in the sources")
+        for n in f["numbers"]:
+            if n["value"] not in c.numbers:
+                add("number", "refuse", where, n["raw"], None, f"number {n['raw']!r} in {where} is not in the sources")
+        for t in f["times"]:
+            ok, exp = _time_ok(t, c)
+            if not ok:
+                add("time", "refuse", where, t["raw"], exp, f"time {t['raw']!r} in {where} matches no source time"
+                    + (f" (conversion gives {exp})" if exp else ""))
+    if include_dates:
+        res = nepali_dates.check_draft(texts, c.texts)
+        for p in res["problems"]:
+            add("date", "refuse", p.get("where", "text"), str(p.get("found")), p.get("expected"),
+                nepali_dates.describe_problem(p))
+    return findings
+
+
+def draft_fields(draft: Dict[str, Any], captions: Iterable[str] = ()) -> Dict[str, Any]:
+    seo = draft.get("seo") or {}
+    f = {"title": draft.get("title"), "excerpt": draft.get("excerpt"), "content": draft.get("html"),
+         "seoTitle": seo.get("title"), "seoDescription": seo.get("description")}
+    for i, cap in enumerate(captions):
+        f[f"caption{i + 1}"] = cap
+    return f
+
+
+def payload_fields(payload: Dict[str, Any], captions: Iterable[str] = ()) -> Dict[str, Any]:
+    f = {"title": payload.get("title"), "excerpt": payload.get("excerpt"), "content": payload.get("content"),
+         "seoTitle": payload.get("seoTitle"), "seoDescription": payload.get("seoDescription")}
+    for i, cap in enumerate(captions):
+        f[f"caption{i + 1}"] = cap
+    return f
+
+
+def refusal_reason(findings: List[Dict[str, Any]], limit: int = 3) -> Optional[str]:
+    bad = [f for f in findings if f["kind"] != "date"]
+    return ("facts: " + "; ".join(f["message"] for f in bad[:limit])) if bad else None
+
+
+def _replace_span(text: str, found: str, expected: str) -> str:
+    """Replace `found` only where it is a whole matched span: not part of a longer capitalised name (before/after)."""
+    out, last = [], 0
+    for m in re.finditer(r"(?<!\w)" + re.escape(found) + r"(?!\w)", text):
+        before, after = text[:m.start()], text[m.end():]
+        if re.search(r"[A-Z][\w'’.-]*[ \t]+$", before) or re.match(r"[ \t]+[A-Z]", after):
+            continue
+        out.append(text[last:m.start()] + expected)
+        last = m.end()
+    return "".join(out) + text[last:]
+
+
+def autofix_variants(draft: Dict[str, Any], findings: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Pipeline-side repair of name/place spelling variants in a draft (title, excerpt, html, seo). Marks each finding
+    status fixed/unfixed and returns the applied fixes (recorded in the verification result)."""
+    fixes = []
+    for f in findings:
+        if f["severity"] != "variant" or not f.get("expected") or f["kind"] not in ("name", "place"):
+            continue
+        changed = False
+        for key in ("title", "excerpt", "html"):
+            v = draft.get(key)
+            if isinstance(v, str):
+                new = _replace_span(v, f["found"], f["expected"])
+                if new != v:
+                    draft[key], changed = new, True
+        seo = draft.get("seo") or {}
+        for key in ("title", "description"):
+            if isinstance(seo.get(key), str):
+                new = _replace_span(seo[key], f["found"], f["expected"])
+                if new != seo[key]:
+                    seo[key], changed = new, True
+        f["status"] = "fixed" if changed else "unfixed"
+        if changed:
+            fixes.append({"kind": f["kind"], "from": f["found"], "to": f["expected"]})
+    return fixes
+
+
+def unresolved(findings: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    return [f for f in findings if f["kind"] != "date" and f.get("status") != "fixed"]
+
+
+# ---- writer facts table ----------------------------------------------------------------------------------------------
+
+def facts_table(sources: List[Dict[str, Any]], max_items: int = 40) -> str:
+    """Deterministic table the writer must copy from (names/places/numbers/quotes exactly; converted times)."""
+    c = corpus_for_sources(sources)
+    names = list(dict.fromkeys(c.names))[:max_items]
+    places = [sp[0] for sp in c.place_spellings.values()][:max_items]
+    nums = list(dict.fromkeys(c.number_raws))[:max_items]
+    quotes = list(dict.fromkeys(c.quotes))[:10]
+    times = []
+    for t in c.times:
+        z = ZONE_GROUP.get(t["zone"] or "")
+        if z:
+            to = "ET" if z != "ET" else "NPT"
+            times.append(f'{format_pair(t["h"], t["m"], z, c.dates[0], to)} [source: "{t["raw"]}"]')
+        else:
+            times.append(f'{t["raw"]} (no zone in the source; write it exactly so)')
+    rows = [("NAMES (source spelling)", names), ("PLACES (source spelling)", places), ("NUMBERS", nums),
+            ("QUOTES (verbatim only)", [f'"{q}"' for q in quotes]), ("TIMES (converter output)", times)]
+    return "\n".join(f"{k}: " + ("; ".join(v) if v else "none") for k, v in rows)
+
+
+# ---- plain-English templates (reviewer flags for users' posts) --------------------------------------------------------
+
+def plain_english(f: Dict[str, Any]) -> str:
+    k, found, exp = f["kind"], f["found"], f.get("expected")
+    if k == "name" and exp:
+        return f'the name "{found}" looks different from the sources, which write "{exp}"; please check the spelling'
+    if k == "place" and exp:
+        return f'the place "{found}" is written "{exp}" in the sources; please check the spelling'
+    if k == "time" and exp:
+        return f'the time "{found}" does not match the sources; the converted time should be {exp}'
+    if k == "time":
+        return f'the time "{found}" does not match any time in the sources'
+    if k == "date":
+        return f'the date "{found}" is wrong' + (f" (expected {exp})" if exp else "")
+    if k == "number":
+        return f'the number "{found}" is not in the sources'
+    if k == "quote":
+        return f'the quotation "{found[:60]}" does not match the sources word for word'
+    return f.get("message", "a fact could not be verified")
