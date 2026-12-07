@@ -23,6 +23,12 @@ is legacy-scraper selectors only.
 
 Design and status: `docs/plan-automation.md`.
 
+### Topic discovery (discovery feeds vs trusted sources)
+
+`discovery_feeds` (config/campaign.yaml: `{url, lang ne|en, categories nepal-news|sports|entertainment|mixed}`) are popular Nepali sites read ONLY to see what is happening: title, link, date, RSS category tags and a short summary go into the scout's single Haiku call (Nepali items come back as an English topic and English `search_query`; `discovered_via` per topic in `scout.json` and `summary.json`). Discovery is a signal, never evidence: gather still searches Google News (US + NP) for the English query and needs >= `min_sources` independent ALLOWLISTED sources. A discovery link is used as a source only when its own domain is already in `source_allowlist` (e.g. english.onlinekhabar.com, english.ratopati.com, nepalitimes.com, nepallivetoday.com); setopati, dcnepal, onlinekhabar.com, ratopati.com (Nepali), baahrakhari are discovery-only. A failing feed is logged in `summary.discovery.feed_errors` and never fails the run; feeds use the SSRF-guarded, retrying fetch (no page fetches).
+Add a feed: append `{url, lang, categories}` to `discovery_feeds` (switch all off with `discovery_enabled: false`; `discovery_max_items_per_feed` 6). Adding a TRUSTED source is a separate owner decision in `source_allowlist` (+ `publisher_names`).
+`category_search_terms` (entertainment / sports / nepal-news) add Google News queries only for the categories requested in the run, at most `max_queries_per_category` (8) each, alongside `include_keywords`. `max_candidates` is 80. Expected cost change: about +$0.005 per run (a few thousand more Haiku input tokens, up to 3 x N topics returned).
+
 ### Writing style: attribution (owner rule 2026-12-07)
 
 Bot body text does not name news outlets ("according to ABC News"). It attributes to the primary actor when the source names one ("officials said", "<Title> <Name> said", "the IOM said", quotes verbatim), otherwise neutrally ("according to reports", "local media reported"); conflicts read "Reports differ on <fact>: one said X, another said Y". Exception: one outlet's own exclusive/original reporting (interview, investigation, documents, poll) keeps its name. The footer `Sources:` line is the credit and is unchanged; claims still map to `source_idx` internally, and no gate/verifier/reviewer check requires an outlet name in the body. "My story" posts say "PMST US-Nepal" only for first-hand reporting. Human posts are never edited.

@@ -184,6 +184,8 @@ def write_summary(ctx, llm, exit_code: int, target: Optional[str] = None, flow_r
         doc["per_category_counts"] = category_counts(requested, gather, write, publish)
     (ctx.run_dir / "summary.json").write_text(json.dumps(doc, indent=2, ensure_ascii=False), encoding="utf-8")
     doc["fetch_retries"] = gather.get("fetch_retries")
+    doc["discovery"] = scout.get("discovery")
+    doc["discovered_via"] = {t["topic"]: t.get("discovered_via") for t in scout.get("topics", []) if t.get("discovered_via")}
     if review_block is not None:
         doc["review"] = review_block
         if doc["posted"]:

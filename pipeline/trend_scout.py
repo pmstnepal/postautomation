@@ -28,12 +28,13 @@ SCOUT_SCHEMA = {
                     "tags": {"type": "array", "items": {"type": "string"}},
                     "category": {"type": "string"},
                     "category_fit": {"type": "number"},
+                    "source_indexes": {"type": "array", "items": {"type": "integer"}},
                     "score": {"type": "number"},
                     "youtube_video_id": {"type": ["string", "null"]},
                     "reason": {"type": ["string", "null"]},
                 },
                 "required": ["topic", "search_query", "focus_keyword", "tags", "category", "category_fit",
-                             "score", "youtube_video_id", "reason"],
+                             "source_indexes", "score", "youtube_video_id", "reason"],
                 "additionalProperties": False,
             },
         }
@@ -46,7 +47,7 @@ SCOUT_SCHEMA = {
 # ---- candidate sources ----------------------------------------------------
 
 SCOUT_KEYS = ("topic", "search_query", "focus_keyword", "tags", "category", "category_fit", "score", "youtube_video_id",
-              "reason")
+              "reason", "source_indexes")
 REPLACEMENT_FACTOR = 3   # with per-category counts the scout returns up to 3 x N ranked candidates per category
 
 
@@ -164,6 +165,48 @@ def _matches(text: str, words: List[str]) -> bool:
     return any(w.lower() in t for w in words)
 
 
+def feed_host(url: str) -> str:
+    from urllib.parse import urlparse
+    h = (urlparse(url).hostname or url).lower()
+    return h[4:] if h.startswith("www.") else h
+
+
+def _plain(s: str, n: int) -> str:
+    from bs4 import BeautifulSoup
+    return " ".join(BeautifulSoup(s or "", "lxml").get_text(" ").split())[:n]
+
+
+def discovery_rss(feed: Dict[str, Any], hours: int, max_items: int, fetch=None) -> Dict[str, Any]:
+    """One discovery feed -> {fetched, in_window, items:[candidates]}. Goes through the SSRF-guarded, retrying fetch
+    (size/time caps included). Only title, link, date, <category> tags and a short summary are used - never the page."""
+    import calendar
+    import feedparser
+    if fetch is None:
+        from .source_gatherer import fetch_html
+        fetch = fetch_html
+    _final, text = fetch(feed["url"])
+    entries = feedparser.parse(text).entries
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
+    host, items, in_window = feed_host(feed["url"]), [], 0
+    for e in entries:
+        title = _plain(e.get("title", ""), 200)
+        link = e.get("link", "")
+        if not title or not link.startswith(("http://", "https://")):
+            continue
+        pp = e.get("published_parsed") or e.get("updated_parsed")
+        if pp and datetime.fromtimestamp(calendar.timegm(pp), timezone.utc) < cutoff:
+            continue
+        in_window += 1
+        if len(items) >= max_items:
+            continue
+        tags = [_plain(t.get("term", ""), 40) for t in (e.get("tags") or []) if t.get("term")][:4]
+        summary = _plain(e.get("summary", ""), 160)
+        text_line = title + (f" - {summary}" if summary and summary.lower() not in title.lower() else "")
+        items.append({"source": f"discovery:{host}", "text": text_line, "url": link, "lang": feed.get("lang", "en"),
+                      "category_hint": feed.get("categories") or "mixed", "discovery_host": host, "feed_tags": tags})
+    return {"fetched": len(entries), "in_window": in_window, "items": items}
+
+
 def interleave(groups: List[List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
     """Round-robin merge so a cut at max_candidates cannot starve the later sources."""
     out, i = [], 0
@@ -175,7 +218,8 @@ def interleave(groups: List[List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
 
 def collect_candidates(cfg: Dict[str, Any], youtube_api_key: Optional[str] = None,
                        errors: Optional[List[str]] = None,
-                       counts: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+                       counts: Optional[Dict[str, Any]] = None, discovery: Optional[Dict[str, Any]] = None,
+                       fetch=None) -> List[Dict[str, Any]]:
     errors = errors if errors is not None else []
     counts = counts if counts is not None else {}
     include = [k for k in cfg["include_keywords"] if k]
@@ -199,17 +243,50 @@ def collect_candidates(cfg: Dict[str, Any], youtube_api_key: Optional[str] = Non
         except Exception as e:
             fail(f"Trends RSS {geo}", e)
     news: List[Dict[str, Any]] = []
+    cat_news: Dict[str, List[Dict[str, Any]]] = {}
     seen_news: set = set()
-    for kw in include[:6]:
+    queries = [(kw, None) for kw in include[:6]]
+    limits = category_limits(cfg)
+    if limits:   # per-category terms ONLY for the categories requested in this run, bounded per category
+        per = max(0, int(cfg.get("max_queries_per_category", 8)))
+        have = {k.lower() for k in include[:6]}
+        for cat in limits:
+            for term in ((cfg.get("category_search_terms") or {}).get(cat) or [])[:per]:
+                if term.lower() not in have:
+                    have.add(term.lower())
+                    queries.append((term, cat))
+    for kw, cat in queries:
         for ed in (cfg.get("google_news_editions") or ["US:en"]):
             try:
                 got = google_news_rss(kw, int(cfg["recency_hours"]), ed)
                 fresh = [g for g in got if g["text"].strip().lower() not in seen_news]
                 seen_news.update(g["text"].strip().lower() for g in fresh)
                 counts[f"google_news:{kw}:{ed}"] = {"fetched": len(got), "new_after_edition_dedupe": len(fresh)}
-                news += fresh
+                if cat:
+                    for g in fresh:
+                        g["category_hint"] = cat
+                    cat_news.setdefault(cat, []).extend(fresh)
+                else:
+                    news += fresh
             except Exception as e:
                 fail(f"News RSS {kw!r} {ed}", e)
+
+    disc_items: List[Dict[str, Any]] = []
+    if cfg.get("discovery_enabled", True):
+        feed_errors = []
+        feeds = cfg.get("discovery_feeds") or []
+        for f in feeds:
+            try:
+                got = discovery_rss(f, int(cfg["recency_hours"]), int(cfg.get("discovery_max_items_per_feed", 6)), fetch)
+                counts[f"discovery:{feed_host(f['url'])}"] = {"fetched": got["fetched"], "in_window": got["in_window"],
+                                                              "used": len(got["items"])}
+                disc_items += got["items"]
+            except Exception as e:   # one broken feed never fails the run
+                msg = f"{type(e).__name__}: {redact_url(str(e))}"[:200]
+                log.warning("discovery feed %s failed: %s", f.get("url"), msg)
+                feed_errors.append({"feed": f.get("url"), "error": msg})
+        if discovery is not None:
+            discovery.update(feeds=len(feeds), items=len(disc_items), feed_errors=feed_errors)
 
     yt_cands: List[Dict[str, Any]] = []
     yt = cfg.get("youtube", {})
@@ -236,7 +313,7 @@ def collect_candidates(cfg: Dict[str, Any], youtube_api_key: Optional[str] = Non
     if not (yt.get("enabled") and youtube_api_key):
         counts["youtube"] = {"skipped": "disabled" if not yt.get("enabled") else "no_api_key"}
     cap = max(1, int(cfg["max_candidates"]) // 3)
-    merged = interleave([trends[:cap], news[:cap], yt_cands[:cap]])
+    merged = interleave([trends[:cap], news[:cap], *[v[:cap] for v in cat_news.values()], disc_items[:cap], yt_cands[:cap]])
     seen, out = set(), []
     for c in merged:
         t = c["text"].strip()
@@ -257,7 +334,10 @@ def score_candidates(llm, cfg: Dict[str, Any], candidates: List[Dict[str, Any]],
     for i, c in enumerate(candidates):
         extra = f" [video_id={escape_text(c['video_id'])}]" if c.get("video_id") else ""
         traffic = f" traffic={escape_text(c['traffic'])}" if c.get("traffic") else ""
-        lines.append(f"{i}. ({escape_text(c['source'])}){traffic}{extra} {escape_text(c['text'])}")
+        hint = f" [hint={escape_text(c['category_hint'])}]" if c.get("category_hint") else ""
+        lang = " [lang=ne]" if c.get("lang") == "ne" else ""
+        ftags = f" [tags: {escape_text(', '.join(c['feed_tags']))}]" if c.get("feed_tags") else ""
+        lines.append(f"{i}. ({escape_text(c['source'])}){traffic}{extra}{hint}{lang}{ftags} {escape_text(c['text'])}")
     limits = category_limits(cfg)
     want = (sum(limits.values()) * REPLACEMENT_FACTOR) if limits else int(cfg["max_articles_per_run"]) * 2
     min_fit = float(cfg.get("scout_min_category_fit", 0.6))
@@ -266,6 +346,9 @@ def score_candidates(llm, cfg: Dict[str, Any], candidates: List[Dict[str, Any]],
         f"regions: {cfg['regions']}\nlanguages: {cfg['languages']}\n"
         f"allowed categories: {cfg['categories']}\nexclude keywords: {cfg['exclude_keywords']}\n"
         f"Return at most {want} topics, best first.\n"
+        f"Items from discovery sources (source starts with 'discovery:') only tell you what is happening; items marked "
+        f"[lang=ne] are Nepali: write topic, search_query and focus_keyword in ENGLISH. Give source_indexes = the numbers of "
+        f"the candidate lines that mention the topic. [hint=...] is a weak category hint; category_fit decides.\n"
         + (("Aim for this many topics per category (best first within each): "
             + ", ".join(f"{c}: {n * REPLACEMENT_FACTOR}" for c, n in limits.items()) + ".\n") if limits else "") +
         f"For every topic give category_fit (0-1): how well it truly belongs in that category (a fact-check, a general "
@@ -303,6 +386,11 @@ def score_candidates(llm, cfg: Dict[str, Any], candidates: List[Dict[str, Any]],
         t["youtube"] = ({"videoId": vid, "url": f"https://www.youtube.com/watch?v={vid}"}
                         if vid and vid in vid_ids else None)
         t.pop("youtube_video_id", None)
+        idx = [i for i in (t.pop("source_indexes", None) or []) if isinstance(i, int) and not isinstance(i, bool)
+               and 0 <= i < len(candidates)]
+        mine = [candidates[i] for i in idx if candidates[i].get("discovery_host")]
+        t["discovered_via"] = sorted({c["discovery_host"] for c in mine})   # a signal, never a source
+        t["discovery_links"] = list(dict.fromkeys(c["url"] for c in mine))[:3]
         topics.append(t)
     return topics[:want]
 
@@ -310,13 +398,15 @@ def score_candidates(llm, cfg: Dict[str, Any], candidates: List[Dict[str, Any]],
 def run(ctx, youtube_api_key: Optional[str] = None) -> Dict[str, Any]:
     errors: List[str] = []
     counts: Dict[str, Any] = {}
-    cands = collect_candidates(ctx.cfg, youtube_api_key, errors, counts)
+    discovery: Dict[str, Any] = {}
+    cands = collect_candidates(ctx.cfg, youtube_api_key, errors, counts, discovery)
     if not cands:
         out = {"candidates": [], "topics": []}
     else:
         excluded: List[Dict[str, Any]] = []
         out = {"candidates": cands, "topics": score_candidates(ctx.llm, ctx.cfg, cands, excluded),
                "excluded_low_fit": excluded}
+    out["discovery"] = discovery
     out["fetch_errors"] = errors
     out["candidate_counts"] = counts
     ctx.write("scout", out)

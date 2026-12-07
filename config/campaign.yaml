@@ -33,6 +33,9 @@ publisher_names:
   theguardian.com: "The Guardian"
   aljazeera.com: "Al Jazeera"
   nzherald.co.nz: "NZ Herald"
+  english.ratopati.com: "Ratopati English"
+  nepalitimes.com: "Nepali Times"
+  nepallivetoday.com: "Nepal Live Today"
 # domain -> trust tier (1 best). The ONLY trust source for the pipeline (owner decision 2026-12-06):
 # config/sources.json is legacy-scraper CSS selectors only and is NOT merged. Profiles may override entries.
 source_allowlist:
@@ -55,6 +58,11 @@ source_allowlist:
   theguardian.com: 1
   aljazeera.com: 1
   nzherald.co.nz: 2
+  # Owner decision 2026-12-07: three more Nepali English outlets, tier 2. english.ratopati.com is an explicit subdomain entry:
+  # it does NOT trust ratopati.com / www.ratopati.com (the Nepali-language site).
+  english.ratopati.com: 2
+  nepalitimes.com: 2
+  nepallivetoday.com: 2
   # Owner decision 2026-12-06: official sources, tier 1. "*.gov.np" = suffix rule on a label boundary
   # (mofa.gov.np ok; evilgov.np and gov.np.evil.com are not).
   uscis.gov: 1
@@ -86,9 +94,31 @@ scout_min_category_fit: 0.6
 # after a LIVE run that posted articles, review exactly those posts at once (all checks pass -> published; doubt -> awaiting_owner;
 # failed a hard gate -> not_recommended). --no-review switches it off for one run; dry runs never chain.
 auto_review_after_post: true
+# ---- topic discovery (NOT evidence): popular Nepali news sites are read only for headlines/links/tags to find what is
+# happening. Gather still needs >= min_sources allowlisted sources found through Google News; a discovery link counts as
+# evidence only when its own domain is already in source_allowlist. A failing feed is logged and never fails a run.
+discovery_enabled: true
+discovery_max_items_per_feed: 6
+discovery_feeds:
+  - {url: "https://www.setopati.com/feed", lang: ne, categories: mixed}
+  - {url: "https://www.dcnepal.com/feed", lang: ne, categories: mixed}
+  - {url: "https://www.onlinekhabar.com/feed", lang: ne, categories: mixed}
+  - {url: "https://www.onlinekhabar.com/content/entertainment/feed", lang: ne, categories: entertainment}
+  - {url: "https://english.onlinekhabar.com/feed", lang: en, categories: mixed}
+  - {url: "https://www.ratopati.com/feed", lang: ne, categories: mixed}
+  - {url: "https://english.ratopati.com/feed", lang: en, categories: mixed}
+  - {url: "https://baahrakhari.com/feed", lang: ne, categories: mixed}
+  - {url: "https://www.nepalitimes.com/feed", lang: en, categories: mixed}
+  - {url: "https://www.nepallivetoday.com/feed", lang: en, categories: mixed}
+# extra Google News search terms, used ONLY for categories requested in that run (alongside include_keywords)
+max_queries_per_category: 8
+category_search_terms:
+  entertainment: [Kollywood, Nepali movie, Nepali song, Nepali singer, Nepali actor, Nepali actress, Nepali music video, Nepali web series, Nepal box office, Nepali concert USA]
+  sports: [Nepal cricket, Nepal national cricket team, Nepal football, ANFA, Nepal Premier League, Nepali athlete, Nepal volleyball]
+  nepal-news: [Nepal, Kathmandu, Nepali community US, Nepal government, Nepal TPS]
 category_counts: null          # set by --counts / --categories+--per-category: {category: posts wanted}; scout/gather/publish cap each category
 per_category: null             # set by --per-category: the scout/gatherer aim for N topics per selected category
-max_candidates: 50
+max_candidates: 80
 approval_mode: manual        # manual | auto
 auto_publish_threshold: 85
 experiment_start: null       # ISO date; run exits outside [start, end]

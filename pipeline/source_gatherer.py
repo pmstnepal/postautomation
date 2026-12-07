@@ -586,8 +586,12 @@ def gather_topic(topic: Dict[str, Any], cfg: Dict[str, Any], allow: Dict[str, in
 def brief_link_sources(b: Dict[str, Any], cfg: Dict[str, Any], allow, fetch=fetch_html, require_allowed=True):
     """Fetch the brief's links through the SSRF-guarded fetch. research: only allowlisted domains (<= max tier);
     original: any reachable link may support the notes. Unreachable links are skipped."""
+    return fetch_link_sources(b["links"], cfg, allow, fetch, require_allowed)
+
+
+def fetch_link_sources(urls, cfg: Dict[str, Any], allow, fetch=fetch_html, require_allowed=True):
     out = []
-    for u in b["links"]:
+    for u in urls:
         tier = tier_for(u, allow, int(cfg["max_trust_tier"]))
         if require_allowed and tier is None:
             continue
@@ -674,7 +678,10 @@ def run(ctx) -> Dict[str, Any]:
             if t.get("brief"):
                 g = gather_brief_topic(ctx, t, cfg, allow, stats, pindex, rejected, seen)
             else:
-                g = gather_topic(t, cfg, allow, stats=stats, publisher_index=pindex, rejected=rejected, seen=seen, diag=diag)
+                # a discovery link is evidence ONLY when its own domain is already allowlisted (then it is a normal source)
+                seed = fetch_link_sources((t.get("discovery_links") or [])[:3], cfg, allow, lambda u: fetch_html(u), require_allowed=True)
+                g = gather_topic(t, cfg, allow, stats=stats, publisher_index=pindex, rejected=rejected, seen=seen, diag=diag,
+                                 seed=seed or None)
         except Exception as e:  # e.g. Google News RSS unreachable: record and move on
             msg = f"{type(e).__name__}: {redact_url(str(e))}"
             log.warning("gather failed for %r: %s", t.get("topic"), msg)
