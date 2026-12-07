@@ -578,6 +578,10 @@ def gate_check(cfg: Dict[str, Any], article: Dict[str, Any], decisions: Dict[str
     why = figures_check(content, cdn_hosts(cfg))
     if why:
         return why
+    from .common import DISCLAIMER_RE
+    bad_sent = next((x for x in re.split(r"(?<=[.!?])\s+", core_facts.plain_text(content)) if DISCLAIMER_RE.search(x)), None)
+    if bad_sent:   # footer rule: no AI / translation lines inside a post
+        return f"disclaimer: an AI/translation disclaimer is in the body: {bad_sent[:100]!r}"
     caps = [credit_caption_text(f) for f in (media or {}).get("figures") or []]
     facts = core_facts.check_fields(core_facts.payload_fields(payload, caps), core_facts.corpus_for_topic(topic, cfg),
                                     include_dates=False)

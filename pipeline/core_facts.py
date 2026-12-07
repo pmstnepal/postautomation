@@ -579,12 +579,109 @@ def check_fields(fields: Dict[str, Any], c: Corpus, include_dates: bool = True) 
             if not ok:
                 add("time", "refuse", where, t["raw"], exp, f"time {t['raw']!r} in {where} matches no source time"
                     + (f" (conversion gives {exp})" if exp else ""))
+    for where, txt in texts.items():   # weekday <-> date consistency (reality check, not a source comparison)
+        for f in weekday_findings(txt, c.dates, c.texts, where):
+            add(f["kind"], f["severity"], where, f["found"], f["expected"], f["message"])
     if include_dates:
         res = nepali_dates.check_draft(texts, c.texts)
         for p in res["problems"]:
             add("date", "refuse", p.get("where", "text"), str(p.get("found")), p.get("expected"),
                 nepali_dates.describe_problem(p))
     return findings
+
+
+WEEKDAYS = {"monday": 0, "tuesday": 1, "wednesday": 2, "thursday": 3, "friday": 4, "saturday": 5, "sunday": 6,
+            "सोमबार": 0, "मङ्गलबार": 1, "मंगलबार": 1, "बुधबार": 2, "बिहीबार": 3, "बिहिबार": 3, "शुक्रबार": 4, "शनिबार": 5,
+            "आइतबार": 6, "आइतवार": 6}
+WEEKDAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+_WD = "(?:" + "|".join(sorted(WEEKDAYS, key=len, reverse=True)) + ")"
+_WD_BEFORE = re.compile(r"(?P<wd>" + _WD + r")\.?,?\s*(?:the\s+)?$", re.I)
+_WD_AFTER = re.compile(r"^(?P<sep>\s*[,(]\s*(?:on\s+)?)(?P<wd>" + _WD + r")\b\)?", re.I)
+
+
+def _infer_year(m: int, d: int, ref: date) -> Optional[date]:
+    best = None
+    for y in (ref.year - 1, ref.year, ref.year + 1):
+        try:
+            cand = date(y, m, d)
+        except ValueError:
+            continue
+        if best is None or abs((cand - ref).days) < abs((best - ref).days):
+            best = cand
+    return best
+
+
+def weekday_pairs(text: str, ref: date) -> List[Dict[str, Any]]:
+    """Every date written WITH a weekday ("Sunday, December 5", "December 5 (Sunday)", BS with a Nepali weekday):
+    [{phrase, weekday, actual, ok, key}]. A year-less AD date takes the year nearest to `ref` (the article/source date)."""
+    out = []
+    for r in nepali_dates.detect_dates(str(text or "")):
+        if r.get("invalid") or not r.get("m") or not r.get("d"):
+            continue
+        s0, e0 = r["span"]
+        mb = _WD_BEFORE.search(text[max(0, s0 - 25):s0])
+        ma = None if mb else _WD_AFTER.match(text[e0:e0 + 24])
+        if not (mb or ma):
+            continue
+        wd = WEEKDAYS.get((mb or ma).group("wd").lower()) if (mb or ma).group("wd").lower() in WEEKDAYS else WEEKDAYS.get((mb or ma).group("wd"))
+        if wd is None:
+            continue
+        try:
+            if r["calendar"] == "BS":
+                if not r.get("y"):
+                    continue
+                ad = nepali_dates.bs_to_ad(int(r["y"]), int(r["m"]), int(r["d"]))
+            elif r.get("y"):
+                ad = date(int(r["y"]), int(r["m"]), int(r["d"]))
+            else:
+                ad = _infer_year(int(r["m"]), int(r["d"]), ref)
+        except (ValueError, TypeError):
+            continue
+        if ad is None:
+            continue
+        phrase = text[s0 - len(mb.group(0)) if False else (s0 - (len(text[max(0, s0 - 25):s0]) - mb.start())) if mb else s0: e0 + (ma.end() if ma else 0)]
+        out.append({"phrase": phrase.strip(), "weekday": WEEKDAY_NAMES[wd], "actual": WEEKDAY_NAMES[ad.weekday()], "ok": ad.weekday() == wd,
+                    "key": (wd, r["calendar"], r["m"], r["d"], r.get("y")), "date": ad})
+    return out
+
+
+def weekday_findings(text: str, ref_dates: List[date], source_texts: Iterable[str] = (), where: str = "content") -> List[Dict[str, Any]]:
+    """weekday/date mismatches in `text` (kind 'weekday', refuse). A pair that two different sources both state is accepted."""
+    ref = max(ref_dates) if ref_dates else datetime.now(timezone.utc).date()
+    confirmed: Dict[Any, int] = {}
+    for st in source_texts:
+        for k in {p["key"] for p in weekday_pairs(str(st), ref)}:
+            confirmed[k] = confirmed.get(k, 0) + 1
+    out = []
+    for p in weekday_pairs(text, ref):
+        if p["ok"] or confirmed.get(p["key"], 0) >= 2:
+            continue
+        out.append({"kind": "weekday", "severity": "refuse", "where": where, "found": p["phrase"], "expected": p["actual"],
+                    "message": f"weekday/date mismatch in {where}: {p['phrase']!r} ({p['date'].strftime('%B')} {p['date'].day}, "
+                               f"{p['date'].year} is a {p['actual']}, not {p['weekday']})"})
+    return out
+
+
+def repair_weekday(draft: Dict[str, Any], finding: Dict[str, Any]) -> bool:
+    """Never 'correct' by guessing which half is wrong: drop the weekday-date phrase. 'until [time] on <phrase>' becomes
+    'in the latest weekly report'; any other use removes the whole sentence. html only."""
+    from .review import find_remove
+    html, found = draft.get("html") or "", finding["found"]
+    if html.count(found) != 1:
+        return False
+    rx = re.compile(r"(?:(?:until|through)\s+(?:\d{1,2}:\d{2}\s*[APap]\.?[Mm]\.?\s+)?(?:on\s+)?)" + re.escape(found))
+    if rx.search(html):
+        draft["html"] = rx.sub("in the latest weekly report", html, count=1)
+        return True
+    from bs4 import BeautifulSoup
+    plain = BeautifulSoup(html, "lxml").get_text(" ")
+    for sent in re.split(r"(?<=[.!?])\s+", plain):
+        if found in sent:
+            new = find_remove(html, sent.strip())
+            if new is not None:
+                draft["html"] = new
+                return True
+    return False
 
 
 def draft_fields(draft: Dict[str, Any], captions: Iterable[str] = ()) -> Dict[str, Any]:
@@ -681,6 +778,8 @@ def plain_english(f: Dict[str, Any]) -> str:
         return f'the name "{found}" looks different from the sources, which write "{exp}"; please check the spelling'
     if k == "place" and exp:
         return f'the place "{found}" is written "{exp}" in the sources; please check the spelling'
+    if k == "weekday":
+        return f'the weekday in "{found}" does not match the date (that date is a {exp}); please fix the weekday or the date'
     if k == "time" and exp:
         return f'the time "{found}" does not match the sources; the converted time should be {exp}'
     if k == "time":

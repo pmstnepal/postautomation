@@ -15,7 +15,7 @@ import feedparser
 import requests
 from bs4 import BeautifulSoup
 
-from .common import (GNEWS, gnews_get, allow_key, allow_lookup, fetch_feed, host_of, is_google_news_host, redact_url,
+from .common import (GNEWS, gnews_get, strip_disclaimers, allow_key, allow_lookup, fetch_feed, host_of, is_google_news_host, redact_url,
                      registrable_domain)
 from . import source_policy, syndication
 from .config import category_limits
@@ -443,6 +443,9 @@ def resolve_entry(entry: Dict[str, Any], allow: Dict[str, int], max_tier: int, s
 def extract_source(url: str, html: str, token_cap: int) -> Optional[Dict[str, Any]]:
     import trafilatura
     text = trafilatura.extract(html, include_comments=False, include_tables=False, favor_precision=True)
+    machine_translated = False
+    if text:
+        text, machine_translated = strip_disclaimers(text)   # site boilerplate never reaches the writer
     if not text or len(text) < MIN_TEXT_CHARS:
         return None
     meta = trafilatura.extract_metadata(html)
@@ -458,6 +461,7 @@ def extract_source(url: str, html: str, token_cap: int) -> Optional[Dict[str, An
         "author": (meta.author if meta and getattr(meta, "author", None) else None),
         "image": image,
         "text": cap_text(text, token_cap),
+        "machine_translated": machine_translated,
     }
 
 
@@ -588,6 +592,7 @@ def gather_topic(topic: Dict[str, Any], cfg: Dict[str, Any], allow: Dict[str, in
         return None
     return dict(topic, sources=sources, syndication_groups=syndication.describe(groups),
                 independent_groups=len(sources), fetched_sources=len(fetched),
+                machine_translated_sources=[x["url"] for x in sources if x.get("machine_translated")],
                 source_policy_applied=source_policy.applied(cfg, topic, sources))
 
 

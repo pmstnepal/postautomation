@@ -237,6 +237,27 @@ def has_never_term(text: str, term: str) -> bool:
     return re.search(r"(?<!\w)" + re.escape(term), text, re.I) is not None
 
 
+DISCLAIMER_RE = re.compile(
+    r"(?:automatically|machine|auto)[- ]?translated|translated\s+(?:automatically\s+)?by\s+(?:ai|a machine|machine|google)|"
+    r"may contain\s+(?:some\s+)?(?:inaccuracies|language errors|errors)|language errors|ai[- ]generated translation|"
+    r"(?:news|report|article|story)\s+(?:has been|was)\s+(?:automatically\s+)?translated", re.I)
+
+
+def strip_disclaimers(text: str):
+    """Drop site boilerplate sentences ("This news has been automatically translated by AI", "may contain some inaccuracies")
+    from extracted source text. -> (clean text, found)."""
+    found, out_lines = False, []
+    for line in str(text or "").split("\n"):
+        keep = []
+        for sent in re.split(r"(?<=[.!?])\s+", line):
+            if DISCLAIMER_RE.search(sent):
+                found = True
+            else:
+                keep.append(sent)
+        out_lines.append(" ".join(keep))
+    return "\n".join(out_lines).strip(), found
+
+
 class GoogleNewsBudget(RuntimeError):
     """The per-phase Google News request budget is used up."""
 

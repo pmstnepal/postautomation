@@ -454,6 +454,10 @@ def deterministic_gates(env: ReviewEnv, art: Dict[str, Any], kind: str) -> List[
     text = full_text(art)
     banned = [t for t in cfg.get("exclude_keywords", []) if _has_term(text, t)]
     gates.append(gate("banned_terms", not banned, f"found {banned}" if banned else "none"))
+    from .common import DISCLAIMER_RE
+    disc = [x for x in re.split(r"(?<=[.!?])\s+", plain_body(art.get("content") or "")) if DISCLAIMER_RE.search(x)]
+    gates.append(gate("ai_disclaimer", not disc, f"AI/translation disclaimer in the body: {disc[0][:80]!r}" if disc else "none",
+                      fixable=(kind == "bot")))
     never = [c for c in rv["never_auto_categories"] if c == cat.lower()] + \
             [t for t in rv["never_auto_terms"] if _has_never_term(text, t)]
     gates.append(gate("never_auto_keywords", not never,
@@ -704,7 +708,7 @@ def fact_fixable(f: Dict[str, Any]) -> bool:
 
 def fact_flaggable(f: Dict[str, Any]) -> bool:
     """Users' posts: clear mismatches only (spelling variant, wrong time conversion, a look-alike of a sourced name)."""
-    return fact_fixable(f) or (f["kind"] == "name" and bool(f.get("expected")))
+    return fact_fixable(f) or (f["kind"] in ("name", "weekday") and bool(f.get("expected")))
 
 
 def facts_check(env: ReviewEnv, art: Dict[str, Any], srcs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -1058,7 +1062,7 @@ def plan_sentence_removal(env: ReviewEnv, art: Dict[str, Any], model: Dict[str, 
 MARKER = "[Needs update] "
 EXCERPT_MARK = "Review:"
 # never_auto_* is deliberately NOT flaggable: sensitive topics on human posts are held for the owner (no flag, no publish)
-FLAGGABLE = {"claims", "dates", "copying", "image_credit", "banned_terms", "flag_marker", "facts"}
+FLAGGABLE = {"claims", "dates", "copying", "image_credit", "banned_terms", "flag_marker", "facts", "ai_disclaimer"}
 FLAG_MAX = 3
 FLAG_WINDOW_DAYS = 30
 TITLE_MAX = 500
@@ -1517,6 +1521,12 @@ def _evaluate(env: ReviewEnv, art: Dict[str, Any], kind: str, rep: Dict[str, Any
                 model["fact_findings"] = ff
                 rep["fact_findings"] = ff
                 gates.append(facts_gate(ff, kind))
+            else:   # no corroboration: a weekday that contradicts its date is still a clear mistake
+                created = freshness.parse_dt(art.get("createdAt")) or env.now
+                wf = core_facts.weekday_findings(plain_body(art.get("content") or ""), [created.date()], [], "content")
+                if wf:
+                    model["fact_findings"] = rep["fact_findings"] = wf
+                    gates.append(facts_gate(wf, kind))
         if model:
             tc = model.get("topic_class", "none")
             gates.append(gate("never_auto_topic", tc not in env.rv["never_auto_categories"],
@@ -1557,8 +1567,20 @@ def _evaluate(env: ReviewEnv, art: Dict[str, Any], kind: str, rep: Dict[str, Any
 
     # fixes (proposed in advisory too; only applied in enforce)
     new_content, new_title, fields = None, None, {}
+    if kind == "bot" and any(g["name"] == "ai_disclaimer" and not g["ok"] for g in gates):
+        from .common import DISCLAIMER_RE
+        dcont = art.get("content") or ""
+        for sent in [x for x in re.split(r"(?<=[.!?])\s+", plain_body(dcont)) if DISCLAIMER_RE.search(x)]:
+            nc = find_remove(dcont, sent.strip())
+            if nc is None:
+                rep.update(decision="hold", decision_reason=f"cannot remove the AI/translation disclaimer sentence safely: {sent[:80]!r}")
+                return
+            dcont = nc
+            rep["fixes"].append({"field": "content", "kind": "remove_sentence", "before": sent.strip(), "after": "",
+                                 "reason": "AI/translation disclaimer copied from the source (footer rule: no AI lines in a post)"})
+        new_content = dcont
     if kind == "bot" and rep["unsourced_sentences"]:
-        new_content, removed, problem = plan_sentence_removal(env, art, model)
+        new_content, removed, problem = plan_sentence_removal(env, dict(art, content=new_content or art.get("content")), model)
         if problem:
             rep.update(decision="hold", decision_reason=problem)
             return

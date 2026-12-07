@@ -66,3 +66,7 @@ SINGLE-SOURCE AND NEPALI-SOURCE POSTS (owner rule 2026-12-07)
   cost of accuracy.
 - A Nepali-language source: translate faithfully. Names, numbers, dates and times stay exact (use the FACTS TABLE and DATE
   TABLE); a quote may be translated but must be marked as translated ("in a translated statement") and never invented.
+
+- Never write site boilerplate or disclaimers into the article ("automatically translated by AI", "may contain inaccuracies").
+- A weekday written with a date must be consistent; if the source's weekday and date disagree, state neither the weekday nor the
+  date in that form (say "in the latest weekly report" or similar).

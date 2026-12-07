@@ -321,7 +321,23 @@ def _verify_user(cfg: Dict[str, Any], topic: Dict[str, Any], draft: Dict[str, An
     return user
 
 
+def remove_disclaimer_sentences(draft: Dict[str, Any]) -> List[str]:
+    """Site disclaimers copied into the body ("automatically translated by AI ...") are removed, whole sentence only."""
+    from .common import DISCLAIMER_RE
+    from .review import find_remove, plain_blocks
+    removed = []
+    for blk in plain_blocks(draft.get("html") or ""):
+        for sent in re.split(r"(?<=[.!?])\s+", blk):
+            if DISCLAIMER_RE.search(sent):
+                new = find_remove(draft["html"], sent.strip())
+                if new is not None:
+                    draft["html"] = new
+                    removed.append(sent.strip())
+    return removed
+
+
 def verify_article(llm, cfg: Dict[str, Any], topic: Dict[str, Any], draft: Dict[str, Any]) -> Dict[str, Any]:
+    removed_disclaimers = remove_disclaimer_sentences(draft)
     tag = prompt_tag()
     user = _verify_user(cfg, topic, draft)
     fu = topic.get("follow_up")
@@ -395,6 +411,10 @@ def verify_article(llm, cfg: Dict[str, Any], topic: Dict[str, Any], draft: Dict[
     caps = []
     fact_findings = core_facts.check_fields(core_facts.draft_fields(draft, caps), corpus, include_dates=True)
     fact_fixes = core_facts.autofix_variants(draft, fact_findings)
+    for f in fact_findings:   # weekday/date mismatch: drop the phrase (never guess which half is wrong)
+        if f["kind"] == "weekday" and f.get("where") == "content" and core_facts.repair_weekday(draft, f):
+            f["status"] = "fixed"
+            fact_fixes.append({"kind": "weekday", "from": f["found"], "to": "(dropped)"})
     if fact_fixes:   # re-run the whole check on the repaired draft; only what is still wrong blocks
         fixed = [f for f in fact_findings if f.get("status") == "fixed"]
         fact_findings = fixed + core_facts.check_fields(core_facts.draft_fields(draft, caps), corpus, include_dates=True)
@@ -403,6 +423,8 @@ def verify_article(llm, cfg: Dict[str, Any], topic: Dict[str, Any], draft: Dict[
     fact_block = core_facts.unresolved(fact_findings)
     if fact_block:
         flags.append("facts: " + "; ".join(f["message"] for f in fact_block[:5]))
+    if removed_disclaimers:
+        flags.append("removed site disclaimer sentence(s): " + " | ".join(r[:60] for r in removed_disclaimers))
     if removed:
         flags.append("removed unsupported sentence(s): " + " | ".join(r[:80] for r in removed))
     single = len(topic.get("sources") or []) == 1 and (topic.get("brief") or {}).get("basis") != "original"
@@ -420,7 +442,7 @@ def verify_article(llm, cfg: Dict[str, Any], topic: Dict[str, Any], draft: Dict[
         "quality_score": quality,
         "claims_verified": all_verified and not draft.get("problems") and not unclaimed_block and not reject
                            and not date_problems and not fact_block and not (single and unclaimed) and not contested and not sent_block,
-        "single_source": single, "advisory_notes": advisory, "attribution_repairs": repairs, "sentence_verdicts": sent_verdicts,
+        "single_source": single, "removed_disclaimers": removed_disclaimers, "advisory_notes": advisory, "attribution_repairs": repairs, "sentence_verdicts": sent_verdicts,
         "fact_findings": fact_findings,
         "removed_unsupported": removed,
         "date_findings": dates["findings"],
