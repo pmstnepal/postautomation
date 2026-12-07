@@ -47,6 +47,7 @@ OWN_IMAGE_HOSTS = ("pmstusnepal.com",)
 # a credit keyword followed by an actual name/source ("Photo: Ram Thapa", "© Getty", "via Reuters")
 CREDIT_RE = re.compile(r"(?:\b(?:photo|image|credit|courtesy|source|via|picture)\b\s*[:\-–—/]?\s*|©\s*)\S{2,}", re.I)
 LOCK_STALE_S = 30 * 60
+LOCK_TOUCH_S = 5 * 60
 WRITE_ERRORS = (ArticleApiError, requests.RequestException)
 ABBREVIATIONS = {"dr", "mr", "mrs", "ms", "prof", "st", "no", "vs", "u.s", "u.k", "jr", "sr", "inc", "ltd", "etc", "e.g", "i.e"}
 CLOSERS = "\"'”’)]»"
@@ -164,7 +165,7 @@ def parse_footer(content: str) -> Dict[str, Any]:
             "credit": credit}
 
 
-def normalize_footer(content: str) -> Optional[str]:
+def normalize_footer(content: str, names: Optional[Dict[str, str]] = None) -> Optional[str]:
     """Bot posts only: rebuild an old-style footer as the current compact line from the SAME links/credit (publisher
     name = the label before ' – '). None when the footer is not legacy / cannot be rebuilt (then nothing is changed)."""
     foot = parse_footer(content)
@@ -173,7 +174,8 @@ def normalize_footer(content: str) -> Optional[str]:
     pat = re.compile(r'<section class="pmst-sources".*?</section>', re.S)
     if len(pat.findall(content)) != 1:
         return None
-    links = [(s["url"], s["label"].split(" – ")[0].split(" - ")[0].strip() or s["url"]) for s in foot["sources"]]
+    links = [(s["url"], publisher.display_name(s["url"], s["label"].split(" – ")[0].split(" - ")[0].strip(), names))
+             for s in foot["sources"]]
     c = foot["credit"] or {}
     new = publisher.sources_line(links, c.get("text"), c.get("url"), c.get("label"))
     out = pat.sub(lambda m: new, content, count=1)
@@ -322,6 +324,7 @@ class ReviewLock:
         self.path = Path(root) / "runs" / "review.lock"
         self.token = uuid.uuid4().hex
         self.clock = now
+        self._touched = self._now()
 
     def _now(self) -> float:
         return self.clock if self.clock is not None else time.time()
@@ -336,7 +339,12 @@ class ReviewLock:
                     info = json.loads(self.path.read_text(encoding="utf-8"))
                     age = self._now() - float(info.get("ts", 0))
                 except (OSError, ValueError, TypeError):
-                    age = LOCK_STALE_S + 1   # unreadable lock file: treat as stale
+                    # unreadable (maybe mid-write): held for 60 s by file mtime, then stale
+                    try:
+                        age = (time.time() if self.clock is None else self._now()) - self.path.stat().st_mtime
+                    except OSError:
+                        age = LOCK_STALE_S + 1
+                    age = LOCK_STALE_S + 1 if age > 60 else 0
                 if age <= LOCK_STALE_S:
                     raise ReviewLocked(f"another review run holds {self.path} (age {int(age)}s); not starting")
                 log.warning("stale review lock (%ds old) removed", int(age))
@@ -349,6 +357,19 @@ class ReviewLock:
                 json.dump({"pid": os.getpid(), "ts": self._now(), "token": self.token}, f)
             return self
         raise ReviewLocked(f"could not take {self.path}")
+
+    def touch(self, every: float = LOCK_TOUCH_S) -> None:
+        """Refresh the timestamp (at most every `every` s) so a long run is never taken for a stale lock."""
+        if self._now() - self._touched < every:
+            return
+        try:
+            if json.loads(self.path.read_text(encoding="utf-8")).get("token") == self.token:
+                tmp = self.path.with_suffix(".tmp")
+                tmp.write_text(json.dumps({"pid": os.getpid(), "ts": self._now(), "token": self.token}), encoding="utf-8")
+                os.replace(tmp, self.path)
+                self._touched = self._now()
+        except (OSError, ValueError):
+            pass
 
     def release(self) -> None:
         try:
@@ -411,7 +432,7 @@ def deterministic_gates(env: ReviewEnv, art: Dict[str, Any], kind: str) -> List[
             [t for t in rv["never_auto_terms"] if _has_term(text, t)]
     gates.append(gate("never_auto_keywords", not never,
                       f"politics/crime/health/deaths signal: {never}" if never else "none"))
-    marked = str(art.get("title") or "").startswith(MARKER.strip()) or str(art.get("excerpt") or "").startswith(EXCERPT_MARK)
+    marked = is_marked(art)
     gates.append(gate("flag_marker", not marked, "a review marker is still in the title/excerpt" if marked else "none"))
     why = publisher.seo_check(seo_payload(art))
     gates.append(gate("seo", why is None, why or "seo contract met", fixable=True))
@@ -891,31 +912,40 @@ FLAG_MAX = 3
 FLAG_WINDOW_DAYS = 30
 TITLE_MAX = 500
 EXCERPT_PREFIX_MAX = 280
-_EXCERPT_PREFIX_RE = re.compile(r"^Review: .*? — ", re.S)
+FALLBACK_REASON = "the facts, sources or dates could not be verified; please check them and update the post"
+
+
+def is_marked(art: Dict[str, Any]) -> bool:
+    """Our flag is the exact title prefix "[Needs update] ". An excerpt opening with "Review:" is ordinary author text
+    (film reviews) and never triggers anything."""
+    return str(art.get("title") or "").startswith(MARKER)
 
 
 def _plain(t: Any) -> str:
     return norm_ws(re.sub(r"[<>]", "", str(t if t is not None else ""))).replace(" — ", " - ")
 
 
-def strip_flag(title: str, excerpt: str) -> Tuple[str, str]:
-    """The author's own title/excerpt: our marker/prefix removed (so flagging twice never stacks)."""
+def strip_flag(title: str, excerpt: str, entry: Optional[Dict[str, Any]] = None) -> Tuple[str, str]:
+    """The author's own title/excerpt. Title: only our exact marker is removed. Excerpt: restored from the stored
+    original ONLY when it is still exactly the excerpt we wrote (review_history); otherwise left untouched."""
     t = str(title or "")
-    while t.startswith(MARKER.strip()):
-        t = t[len(MARKER.strip()):].lstrip()
+    while t.startswith(MARKER):
+        t = t[len(MARKER):]
     e = str(excerpt or "")
-    if e.startswith(EXCERPT_MARK):
-        e = _EXCERPT_PREFIX_RE.sub("", e, count=1)
+    log_ = (entry or {}).get("flag_log") or []
+    last = log_[-1] if (entry or {}).get("flagged") and log_ else None
+    if last and last.get("new_excerpt") is not None and e == last["new_excerpt"] and last.get("original_excerpt") is not None:
+        e = str(last["original_excerpt"])
     return t, e
 
 
-def flag_text(title: str, excerpt: str, reasons: List[str]) -> Tuple[str, str, str, str]:
+def flag_text(title: str, excerpt: str, reasons: List[str], entry: Optional[Dict[str, Any]] = None) -> Tuple[str, str, str, str]:
     """-> (new_title, new_excerpt, original_title, original_excerpt). Nothing of the author's text is dropped, except
     that the original title end is trimmed with an ellipsis if the 500-char limit would be exceeded."""
-    ot, oe = strip_flag(title, excerpt)
+    ot, oe = strip_flag(title, excerpt, entry)
     room = TITLE_MAX - len(MARKER)
     nt = MARKER + (ot if len(ot) <= room else ot[:room - 1].rstrip() + "…")
-    text = "; ".join(_plain(r) for r in reasons if _plain(r))
+    text = "; ".join(_plain(r) for r in reasons if _plain(r)) or FALLBACK_REASON
     cap = EXCERPT_PREFIX_MAX - len(EXCERPT_MARK) - 1 - len(" — ")
     if len(text) > cap:
         text = text[:cap - 1].rstrip() + "…"
@@ -941,6 +971,8 @@ def flag_reasons(gates: List[Dict[str, Any]], model: Dict[str, Any]) -> List[str
                 out.append(f'{what}: "{str(v.get("quote") or "")[:70]}"')
             if not model.get("verdicts"):
                 out.append("no verifiable factual claims found")
+            if not any(r.startswith(("claims cover", "contradicted", "not corroborated", "no verifiable")) for r in out):
+                out.append("the key claims could not be corroborated by independent coverage, please add sources")
         elif n == "copying":
             out.append(f"text too close to a published source ({d})")
         elif n == "image_credit":
@@ -950,8 +982,10 @@ def flag_reasons(gates: List[Dict[str, Any]], model: Dict[str, Any]) -> List[str
         elif n in ("never_auto_keywords", "never_auto_topic"):
             out.append(f"sensitive topic, needs a human editor ({d})")
         elif n == "flag_marker":
-            out.append("an earlier review note is still in the title or excerpt")
-    return out
+            out.append("an earlier review note is still in the title")
+        else:
+            out.append(f"check failed ({n}): please review and update the post")
+    return out or [FALLBACK_REASON]
 
 
 def flag_eligible(entry: Optional[Dict[str, Any]], item: Dict[str, Any], now: datetime) -> bool:
@@ -963,7 +997,7 @@ def flag_eligible(entry: Optional[Dict[str, Any]], item: Dict[str, Any], now: da
         return False
     if not item.get("reviewHash") or item.get("reviewHash") == entry.get("flag_hash"):
         return False
-    if str(item.get("title") or "").startswith(MARKER.strip()):
+    if str(item.get("title") or "").startswith(MARKER):
         return False
     at = freshness.parse_dt(entry.get("flagged_at"))
     return bool(at and now - at <= timedelta(days=FLAG_WINDOW_DAYS))
@@ -980,7 +1014,8 @@ def record_review(env: ReviewEnv, aid: str, rep: Dict[str, Any]) -> None:
         e["flag_count"] = n
     if rep.get("flag"):
         f = rep["flag"]
-        log.append(f)
+        if not any(x.get("at") == f.get("at") and x.get("run_id") == f.get("run_id") for x in log):
+            log.append(f)
         e.update(flagged=True, flag_hash=f.get("hash_after"), flagged_at=f.get("at"))
     if log:
         e["flag_log"] = log
@@ -1070,7 +1105,8 @@ def _evaluate(env: ReviewEnv, art: Dict[str, Any], kind: str, rep: Dict[str, Any
                            flag_count=rep["flag_count_prev"] + 1, escalated=True)
                 return
             reasons = flag_reasons(gates, model)
-            nt, ne, ot, oe = flag_text(art.get("title") or "", art.get("excerpt") or "", reasons)
+            nt, ne, ot, oe = flag_text(art.get("title") or "", art.get("excerpt") or "", reasons,
+                                       env.hist["reviewed"].get(str(art.get("id"))))
             rep.update(decision="flag_for_author", decision_reason=reason,
                        flag_plan={"reasons": reasons, "new_title": nt, "new_excerpt": ne, "original_title": ot,
                                   "original_excerpt": oe})
@@ -1105,7 +1141,7 @@ def _evaluate(env: ReviewEnv, art: Dict[str, Any], kind: str, rep: Dict[str, Any
             new_title = dfields.pop("title")
         fields.update(dfields)
     if kind == "bot" and parse_footer(new_content or art.get("content") or "")["legacy"]:
-        nf = normalize_footer(new_content or art.get("content") or "")
+        nf = normalize_footer(new_content or art.get("content") or "", env.cfg.get("publisher_names"))
         if nf is None:
             rep.update(decision="hold", decision_reason="old-style footer cannot be rebuilt safely")
             return
@@ -1159,7 +1195,8 @@ def _fresh_get(env: ReviewEnv, art: Dict[str, Any], rep: Dict[str, Any]) -> Opti
     return fresh
 
 
-def _put(env: ReviewEnv, art: Dict[str, Any], rep: Dict[str, Any], body: Dict[str, Any]) -> bool:
+def _put(env: ReviewEnv, art: Dict[str, Any], rep: Dict[str, Any], body: Dict[str, Any],
+         before: Optional[Dict[str, Any]] = None) -> bool:
     rep["write_attempted"] = True
     try:
         env.api.put_article(art["id"], body)
@@ -1172,7 +1209,8 @@ def _put(env: ReviewEnv, art: Dict[str, Any], rep: Dict[str, Any], body: Dict[st
         _hold(rep, f"PUT network error ({type(e).__name__}); outcome unknown, not retried")
         rep["stopped"] = True
         return False
-    rep["actions"].append({"op": "PUT", "http": 200, "fields": sorted(k for k in body if k not in ("slug", "content"))})
+    rep["actions"].append({"op": "PUT", "http": 200,
+                           "fields": sorted(k for k in body if k != "slug" and (before is None or body[k] != before.get(k)))})
     return True
 
 
@@ -1201,7 +1239,7 @@ def _act(env: ReviewEnv, art: Dict[str, Any], kind: str, rep: Dict[str, Any]) ->
                 **plan["fields"]}
         if "tags" in body:
             body["tags"] = list(body["tags"])
-        if not _put(env, art, rep, body):
+        if not _put(env, art, rep, body, fresh):
             return
         try:
             cur = api.get_article_by_id(art["id"])
@@ -1230,8 +1268,8 @@ def _act(env: ReviewEnv, art: Dict[str, Any], kind: str, rep: Dict[str, Any]) ->
         _hold(rep, "stopped: article changed after review (reviewHash differs); not retried")
         rep["stopped"] = True
         return
-    if str(last.get("title") or "").startswith(MARKER.strip()) or str(last.get("excerpt") or "").startswith(EXCERPT_MARK):
-        _hold(rep, "refusing to publish: review marker still in title/excerpt")
+    if is_marked(last):
+        _hold(rep, "refusing to publish: review marker still in the title")
         return
     rep["write_attempted"] = True
     try:
@@ -1261,9 +1299,10 @@ def _act_flag(env: ReviewEnv, art: Dict[str, Any], rep: Dict[str, Any]) -> None:
     fresh = _fresh_get(env, art, rep)
     if fresh is None:
         return
-    nt, ne, ot, oe = flag_text(fresh.get("title") or "", fresh.get("excerpt") or "", plan["reasons"])
+    nt, ne, ot, oe = flag_text(fresh.get("title") or "", fresh.get("excerpt") or "", plan["reasons"],
+                                   env.hist["reviewed"].get(str(art["id"])))
     body = {"title": nt, "slug": fresh["slug"], "content": fresh["content"], "excerpt": ne}
-    if not _put(env, art, rep, body):
+    if not _put(env, art, rep, body, fresh):
         return
     try:
         cur = env.api.get_article_by_id(art["id"])
@@ -1279,7 +1318,7 @@ def _act_flag(env: ReviewEnv, art: Dict[str, Any], rep: Dict[str, Any]) -> None:
     rep["flag_count"] = n
     rep["flagged"] = True
     rep["flag"] = {"at": env.now.isoformat(), "count": n, "reasons": plan["reasons"], "original_title": ot,
-                   "original_excerpt": oe, "new_title": nt, "hash_after": cur.get("reviewHash"), "run_id": env.run_id}
+                   "original_excerpt": oe, "new_title": nt, "new_excerpt": ne, "hash_after": cur.get("reviewHash"), "run_id": env.run_id}
     record_review(env, art["id"], rep)
 
 
@@ -1451,17 +1490,19 @@ def run_review(env: ReviewEnv, ids: Optional[List[str]], lookback_hours: int, ma
     lock = ReviewLock(env.root).acquire()   # raises ReviewLocked when another run is active
     try:
         env.refresh_history()
-        return _run_locked(env, ids, lookback_hours, max_n, target, run_dir, ignore_lookback)
+        return _run_locked(env, ids, lookback_hours, max_n, target, run_dir, ignore_lookback, lock)
     finally:
         lock.release()
 
 
-def _run_locked(env, ids, lookback_hours, max_n, target, run_dir, ignore_lookback) -> Dict[str, Any]:
+def _run_locked(env, ids, lookback_hours, max_n, target, run_dir, ignore_lookback, lock=None) -> Dict[str, Any]:
     todo, skipped = select_scope(env, lookback_hours, max_n, ids, ignore_lookback)
     reps: List[Dict[str, Any]] = []
     code = EXIT_OK
     try:
         for aid in todo:
+            if lock is not None:
+                lock.touch()
             rep = review_article(env, aid)
             reps.append(rep)
             print(summary_line(rep), flush=True)

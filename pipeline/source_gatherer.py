@@ -480,7 +480,11 @@ def run(ctx) -> Dict[str, Any]:
     rejected: Counter = Counter()
     candidate_sources: Dict[str, list] = {}
     reset_decoder()
+    per_cat = int(cfg["per_category"]) if cfg.get("per_category") else None
+    n_cat: Counter = Counter()
     for t in ctx.read("scout")["topics"]:
+        if per_cat and n_cat[t.get("category")] >= per_cat:
+            continue
         seen: list = []
         candidate_sources[t.get("topic", "")] = seen
         try:
@@ -492,6 +496,8 @@ def run(ctx) -> Dict[str, Any]:
             dropped.append({"topic": t["topic"], "reason": f"gather error: {msg}"})
             continue
         (kept if g else dropped).append(g or {"topic": t["topic"], "reason": "fewer than min_sources independent allowlisted sources"})
+        if g:
+            n_cat[t.get("category")] += 1
         if len(kept) >= int(cfg["max_articles_per_run"]):
             break
     log.info("link resolution: %s", stats)

@@ -48,6 +48,11 @@ Env: `AUTOMATION_ENABLED` (kill switch), `MAX_POSTS_PER_RUN`, `--target` (run_pi
 
 `--target local|prod` selects `api.local` / `api.prod` in `config/campaign.yaml` (non-secret: base URL, Cognito pool and
 client ids, region, media CDN). `local` = the docker stack (`http://localhost:8080`, cognito-local on `:9229`).
+`--categories <csv of entertainment,nepal-news,sports>` and `--per-category N` (1..5) pick what a run covers (the local
+dashboard sends them; it is the normal way to trigger a run): the scout keeps only those categories and aims for N topics each,
+and gather/write/publish are capped at categories x N for that run (`--max-posts` still applies as a hard cap). An unknown
+category exits 2. `summary.json` records `requested` and `per_category_counts` (written/posted/refused). Footer publisher
+names come from `publisher_names:` in `config/campaign.yaml`.
 `--max-posts N` overrides `max_articles_per_run`. Login is Cognito `USER_PASSWORD_AUTH` (no client secret) with the ID token.
 
 **No passwords or API keys are read from env or the repo.** They live in owner-only `KEY=VALUE` files (UTF-8, `#` comments

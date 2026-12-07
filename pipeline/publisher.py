@@ -97,14 +97,35 @@ def sources_line(links: List[Tuple[str, str]], credit: Optional[str] = None, cre
     return f'<section class="pmst-sources"><p class="pmst-sources-line"><small>{out}</small></p></section>'
 
 
+def display_name(url: str, fallback: Optional[str] = None, names: Optional[Dict[str, str]] = None) -> str:
+    """Footer publisher name: configured name (longest matching host suffix) > the RSS/site title > a prettified domain
+    label (never a bare domain with a TLD)."""
+    host = (urlparse(url).hostname or url or "").lower()
+    host = host[4:] if host.startswith("www.") else host
+    best = None
+    for dom, nm in (names or {}).items():
+        d = str(dom).lower()
+        if (host == d or host.endswith("." + d)) and (best is None or len(d) > len(best[0])):
+            best = (d, nm)
+    if best:
+        return str(best[1])
+    fb = (fallback or "").strip()
+    if fb and "." not in fb.replace(" ", ""):
+        return fb
+    base = registrable_domain(host).split(".")[0] if host else ""
+    return (fb if fb and " " in fb else base.replace("-", " ").title()) or "Source"
+
+
 def sources_footer(sources: List[Dict[str, Any]], image_credit: Optional[str] = None,
-                   image_source_url: Optional[str] = None, publisher_for_image: Optional[str] = None) -> str:
-    links = [(s["url"], str(s.get("publisher") or s["domain"])) for s in sources]   # syndicated wire copy: kept member only
+                   image_source_url: Optional[str] = None, publisher_for_image: Optional[str] = None,
+                   names: Optional[Dict[str, str]] = None) -> str:
+    links = [(s["url"], display_name(s["url"], s.get("publisher"), names)) for s in sources]   # wire copy: kept member only
     return sources_line(links, image_credit, image_source_url)
 
 
-def build_content(draft_html: str, sources: List[Dict[str, Any]], image_credit=None, image_source_url=None) -> str:
-    return sanitize_html(draft_html + sources_footer(sources, image_credit, image_source_url))
+def build_content(draft_html: str, sources: List[Dict[str, Any]], image_credit=None, image_source_url=None,
+                  names: Optional[Dict[str, str]] = None) -> str:
+    return sanitize_html(draft_html + sources_footer(sources, image_credit, image_source_url, names=names))
 
 
 def can_auto_publish(cfg: Dict[str, Any], verification: Dict[str, Any], n_independent_sources: int,
@@ -223,7 +244,8 @@ def build_payload(cfg, article, media, status) -> Dict[str, Any]:
     topic, draft = article["topic"], article["draft"]
     sources = topic["sources"]
     ext = article_ext_id(topic)
-    content = build_content(draft["html"], sources, media.get("image_credit"), media.get("image_source_url"))
+    content = build_content(draft["html"], sources, media.get("image_credit"), media.get("image_source_url"),
+                           names=cfg.get("publisher_names"))
     seo = draft["seo"]
     payload = {
         "title": draft["title"][:500],
@@ -307,15 +329,28 @@ def seo_check(payload: Dict[str, Any], raw_tags: Optional[List[Any]] = None) -> 
 
 
 def parse_line(line) -> Tuple[List[Tuple[str, str]], Optional[Dict[str, Optional[str]]]]:
-    """-> ([(href, publisher)] before the credit, {"text","url","label"} or None) from a p.pmst-sources-line tag."""
+    """-> ([(href, publisher)] before the credit, {"text","url","label"} or None) from a p.pmst-sources-line tag.
+    The credit is only the plain-text segment after a " · " separator OUTSIDE any <a> that starts with "Photo"
+    (publisher names such as "AP Photo" live inside links and never count)."""
     from bs4 import NavigableString, Tag
     links: List[Tuple[str, str]] = []
     credit: Optional[Dict[str, Optional[str]]] = None
+    prev_sep = False
     for node in line.descendants:
         if isinstance(node, NavigableString):
-            m = re.search(r"Photo.*", str(node)) if credit is None else None
-            if m:
-                credit = {"text": re.sub(r"\s*[–-]\s*$", "", m.group(0)).strip(), "url": None, "label": None}
+            if node.find_parent("a") is not None:
+                continue
+            t = str(node)
+            if " · " in t:
+                seg = t.rsplit(" · ", 1)[1]
+            elif prev_sep:
+                seg = t
+            else:
+                seg = ""
+            if credit is None and seg.lstrip().startswith("Photo"):
+                credit = {"text": re.sub(r"\s*[–-]\s*$", "", seg.strip()).strip(), "url": None, "label": None}
+            if t.strip():
+                prev_sep = t.rstrip().endswith("·")
         elif isinstance(node, Tag) and node.name == "a" and node.get("href"):
             if credit is None:
                 links.append((node["href"], " ".join(node.get_text(" ").split())))
@@ -330,7 +365,7 @@ def footer_check(cfg, content: str, allow, max_tier: int, media: Optional[Dict[s
     from .common import allow_lookup
     soup = BeautifulSoup(content or "", "lxml")
     sec = soup.select_one("section.pmst-sources")
-    if "AI assistance" in (content or "") or soup.select_one(".pmst-ai-disclosure"):
+    if sec is not None and ("AI assistance" in sec.get_text(" ") or sec.select_one(".pmst-ai-disclosure")):
         return "old-style AI disclosure footer present (retired 2026-12-06)"
     line = sec.select_one("p.pmst-sources-line") if sec else None
     if line is None:

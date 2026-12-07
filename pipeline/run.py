@@ -39,7 +39,47 @@ def backup_stage(ctx, name: str) -> None:
         log.info("moved %s to %s", p.name, bak.name)
 
 
-def write_summary(ctx, llm, exit_code: int, target: Optional[str] = None, flow_rows=None) -> None:
+SITE_CATEGORIES = ("entertainment", "nepal-news", "sports")
+
+
+def resolve_request(categories: Optional[str], per_category: Optional[int], max_posts: Optional[int] = None) -> dict:
+    """Validate the dashboard flags -> {categories, per_category, cap}. ValueError on bad input."""
+    cats = [c.strip() for c in (categories or ",".join(SITE_CATEGORIES)).split(",") if c.strip()]
+    bad = [c for c in cats if c not in SITE_CATEGORIES]
+    if bad or not cats:
+        raise ValueError(f"--categories: unknown {bad or 'empty'}; allowed: {', '.join(SITE_CATEGORIES)}")
+    cats = list(dict.fromkeys(cats))
+    n = 1 if per_category is None else per_category
+    if not 1 <= n <= 5:
+        raise ValueError("--per-category must be between 1 and 5")
+    cap = len(cats) * n
+    if max_posts is not None:
+        cap = min(cap, max_posts)
+    return {"categories": cats, "per_category": n, "cap": cap}
+
+
+def category_counts(requested, gather, write, publish) -> dict:
+    """Per requested category: written / posted / refused (write refusals + publish refusals/gate refusals)."""
+    cat_of = {t.get("topic"): t.get("category") for t in gather.get("topics", [])}
+    out = {c: {"written": 0, "posted": 0, "refused": 0} for c in requested["categories"]}
+
+    def bump(topic, key):
+        c = cat_of.get(topic)
+        if c in out:
+            out[c][key] += 1
+    for a in write.get("articles", []):
+        bump((a.get("topic") or {}).get("topic"), "written")
+    for r in write.get("refused", []):
+        bump(r.get("topic"), "refused")
+    for r in publish.get("results", []):
+        if r.get("result") == "posted":
+            bump(r.get("topic"), "posted")
+        elif r.get("result") == "refused":
+            bump(r.get("topic"), "refused")
+    return out
+
+
+def write_summary(ctx, llm, exit_code: int, target: Optional[str] = None, flow_rows=None, requested=None) -> None:
     """runs/<id>/summary.json: target, spend, posted articles, image source per article, resolve stats, failures."""
     def load(name):
         try:
@@ -68,6 +108,9 @@ def write_summary(ctx, llm, exit_code: int, target: Optional[str] = None, flow_r
            "seo_retry": {k: sum(1 for a in write.get("articles", []) if (a.get("draft") or {}).get("seo_retry", "none") == k)
                          for k in ("none", "fixed", "failed")},
            "articles_written": len(write.get("articles", [])), "write_failures": write.get("failures", [])}
+    if requested:
+        doc["requested"] = {"categories": requested["categories"], "per_category": requested["per_category"]}
+        doc["per_category_counts"] = category_counts(requested, gather, write, publish)
     (ctx.run_dir / "summary.json").write_text(json.dumps(doc, indent=2, ensure_ascii=False), encoding="utf-8")
     log.info("summary: %s", {k: v for k, v in doc.items() if k != "fetch_errors"})
 
@@ -111,6 +154,10 @@ def main(argv=None) -> int:
     ap.add_argument("--force", action="store_true", help="re-run stages even if output exists")
     ap.add_argument("--target", choices=["local", "prod"], default="local",
                     help="API target from config api.<name> (default local; prod needs the newsdesk credentials file)")
+    ap.add_argument("--categories", metavar="CSV",
+                    help="subset of nepal-news,entertainment,sports; only these categories are scouted and written")
+    ap.add_argument("--per-category", type=int, metavar="N", dest="per_category",
+                    help="1..5 topics per selected category (cap for the run = categories x N)")
     ap.add_argument("--max-posts", type=int, metavar="N", help="override max_articles_per_run (first live test: 1)")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -127,6 +174,17 @@ def main(argv=None) -> int:
         if args.max_posts < 1:
             ap.error("--max-posts must be >= 1")
         overrides["max_articles_per_run"] = args.max_posts
+    requested = None
+    if args.categories is not None or args.per_category is not None:
+        try:
+            requested = resolve_request(args.categories, args.per_category, args.max_posts)
+        except ValueError as e:
+            ap.error(str(e))   # exit 2
+        overrides["categories"] = requested["categories"]
+        overrides["per_category"] = requested["per_category"]
+        overrides["max_articles_per_run"] = requested["cap"]
+        overrides["max_candidates"] = max(int(cfgmod.load_config(args.profile)["max_candidates"]),
+                                          min(150, 15 * requested["cap"]))
     cfg = cfgmod.load_config(args.profile, overrides)
     if not in_experiment_window(cfg):
         log.error("Outside experiment window (%s..%s, today %s UTC); refusing to run. Update the profile or pass "
@@ -198,7 +256,7 @@ def main(argv=None) -> int:
     except StageInputError as e:
         log.error("%s", e)
         code = EXIT_INPUT
-    write_summary(ctx, llm, code, args.target, flog.rows)
+    write_summary(ctx, llm, code, args.target, flog.rows, requested)
     log.info("done; artifacts in %s (spent ~$%.4f)", run_dir, llm.spent)
     return code
 

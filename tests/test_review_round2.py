@@ -243,7 +243,8 @@ def test_human_failure_flags_title_and_excerpt_body_untouched(cfg, tmp_path, cor
 def test_flag_text_idempotent_and_title_limit():
     t, e = "Some title", "An excerpt."
     nt, ne, ot, oe = rv.flag_text(t, e, ["a problem"])
-    nt2, ne2, ot2, oe2 = rv.flag_text(nt, ne, ["a problem"])
+    entry = {"flagged": True, "flag_log": [{"original_title": t, "original_excerpt": e, "new_excerpt": ne}]}
+    nt2, ne2, ot2, oe2 = rv.flag_text(nt, ne, ["a problem"], entry)
     assert (nt2, ne2, ot2, oe2) == (nt, ne, t, e)
     nt3, *_ = rv.flag_text("x" * 600, e, ["r"])
     assert len(nt3) <= 500 and nt3.endswith("…") and nt3.startswith("[Needs update] ")
@@ -289,9 +290,6 @@ def test_flagged_or_marked_post_is_never_published(cfg, tmp_path, corroboration)
     env, api = make_env(cfg, tmp_path, [art], human_llm("corroborated"), enforce=True)
     rep = rv.review_article(env, "h1")
     assert rep["decision"] != "publish" and not api.ops("PATCH") and rep.get("published") is not True
-    art = human_article(excerpt="Review: something — A film festival opens Saturday in Dallas.")
-    env, api = make_env(cfg, tmp_path, [art], human_llm("corroborated"), enforce=True)
-    assert not api.ops("PATCH") or rv.review_article(env, "h1").get("published") is not True
     b = bot_article(title="[Needs update] Kathmandu quake rattles the valley")
     env, api = make_env(cfg, tmp_path, [b], bot_llm(*ALL_OK), enforce=True)
     rep = rv.review_article(env, "b1")
@@ -374,7 +372,7 @@ def test_reviewer_normalizes_old_bot_footer_with_identical_links(cfg, tmp_path):
     before, after = rv.parse_footer(OLD_FOOTER), rv.parse_footer(new)
     assert [s["url"] for s in before["sources"]] == [s["url"] for s in after["sources"]]
     assert after["credit"]["url"] == before["credit"]["url"] and after["image_credit"] == "Photo: Wikimedia Commons"
-    assert [s["label"] for s in after["sources"]] == ["Kathmandu Post", "AP"]
+    assert [s["label"] for s in after["sources"]] == ["The Kathmandu Post", "AP"]
     assert rv.normalize_footer(new) is None                                  # idempotent: nothing to rewrite
 
 

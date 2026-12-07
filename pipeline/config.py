@@ -66,13 +66,13 @@ def parse_overrides(pairs: Optional[List[str]]) -> Dict[str, Any]:
 
 
 # Dict keys under which brand-new sub-keys are legitimate (everything else must already exist in campaign.yaml).
-_OPEN_DICTS = {"prices", "source_allowlist"}
+_OPEN_DICTS = {"prices", "source_allowlist", "publisher_names"}
 
 LIST_KEYS = {"regions", "languages", "categories", "include_keywords", "exclude_keywords", "image_ok_domains",
              "review.site_categories", "review.never_auto_categories", "review.never_auto_terms",
              "review.bot_author_ids"}
 INT_KEYS = {"image_poll_timeout_s", "image_poll_interval_s","max_trust_tier", "recency_hours", "min_sources", "max_sources_per_topic", "source_token_cap",
-            "max_articles_per_run", "max_candidates", "freshness_window_days", "youtube.max_searches", "youtube.max_results",
+            "max_articles_per_run", "per_category", "max_candidates", "freshness_window_days", "youtube.max_searches", "youtube.max_results",
             "review.lookback_hours", "review.max_articles", "review.max_publish_per_day", "review.min_age_minutes", "review.min_age_minutes_human", "review.advisory_history_max",
             "review.corroboration_recency_hours"}
 FLOAT_KEYS = {"token_budget_usd_per_run", "auto_publish_threshold", "freshness_prefilter_threshold",
@@ -149,7 +149,7 @@ def _to_date(key: str, v: Any) -> Optional[str]:
 def normalize(cfg: Dict[str, Any]) -> Dict[str, Any]:
     """Type-coerce known keys in place (comma strings -> lists, numeric/bool strings) with clear errors."""
     def fix(container: Dict[str, Any], key: str, dotted: str) -> None:
-        if key not in container:
+        if key not in container or (container[key] is None and dotted == "per_category"):
             return
         if dotted in LIST_KEYS:
             container[key] = _to_list(dotted, container[key])

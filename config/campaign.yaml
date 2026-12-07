@@ -14,6 +14,25 @@ google_news_editions: [US:en, NP:en]
 # after dry run 20261206T202216Z found no topic with 2 independent trusted sources.
 include_keywords: ["Nepal", "Nepali", "Nepal cricket", "Kathmandu", "Nepali community", "Nepali film"]
 exclude_keywords: ["obituary", "crime scene", "nsfw"]
+# Footer display names (domain -> publisher name; longest matching host wins). Fallback = the RSS/site name, never a bare domain.
+publisher_names:
+  kathmandupost.com: "The Kathmandu Post"
+  thehimalayantimes.com: "The Himalayan Times"
+  english.nepalnews.com: "Nepal News"
+  nepalnews.com: "Nepal News"
+  myrepublica.nagariknetwork.com: "MyRepublica"
+  reuters.com: "Reuters"
+  apnews.com: "AP"
+  bbc.com: "BBC"
+  english.onlinekhabar.com: "Onlinekhabar English"
+  risingnepaldaily.com: "The Rising Nepal"
+  washingtonpost.com: "The Washington Post"
+  abcnews.go.com: "ABC News"
+  abcnews.com: "ABC News"
+  thecanadianpressnews.ca: "The Canadian Press"
+  theguardian.com: "The Guardian"
+  aljazeera.com: "Al Jazeera"
+  nzherald.co.nz: "NZ Herald"
 # domain -> trust tier (1 best). The ONLY trust source for the pipeline (owner decision 2026-12-06):
 # config/sources.json is legacy-scraper CSS selectors only and is NOT merged. Profiles may override entries.
 source_allowlist:
@@ -55,6 +74,7 @@ min_sources: 2
 max_sources_per_topic: 3
 source_token_cap: 1500       # approx tokens per source (chars/4)
 max_articles_per_run: 3
+per_category: null             # set by --per-category: the scout/gatherer aim for N topics per selected category
 max_candidates: 50
 approval_mode: manual        # manual | auto
 auto_publish_threshold: 85
