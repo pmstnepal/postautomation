@@ -89,7 +89,7 @@ def gather(t, urls, texts=None, cfg_=None):
     import pipeline.source_gatherer as g
     old = g.extract_source
     g.extract_source = lambda url, html, cap: {"url": url, "domain": g.registrable_domain(url), "title": "t", "publisher": "P", "date": None,
-                                               "text": texts.get(url, f"Unique text for {url} " * 30)}
+                                               "text": texts.get(url, f"{t['topic']} Unique text for {url} " * 30)}
     try:
         diag = {}
         out = g.gather_topic(dict(t, search_query="q"), c, g.build_allowlist(c), fetch=lambda u: (u, "<html/>"),

@@ -478,7 +478,7 @@ def test_category_limits_drive_gather_and_publish_caps(tmp_path):
     finally:
         sg.gather_topic = orig
     cats = [t["category"] for t in out["topics"]]
-    assert cats.count("sports") == 1 and cats.count("entertainment") == 2
+    assert cats.count("sports") == 2 and cats.count("entertainment") == 3          # N + 1: one spare per category
 
 
 def test_summary_has_requested_counts_and_per_category(tmp_path):

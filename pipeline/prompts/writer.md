@@ -77,3 +77,8 @@ SINGLE-SOURCE AND NEPALI-SOURCE POSTS (owner rule 2026-12-07)
 - Never write site boilerplate or disclaimers into the article ("automatically translated by AI", "may contain inaccuracies").
 - A weekday written with a date must be consistent; if the source's weekday and date disagree, state neither the weekday nor the
   date in that form (say "in the latest weekly report" or similar).
+
+INSUFFICIENT SOURCES
+- First check that the sources really cover the topic (its film/person/team/event). If they are about something else (a digest, another
+  story), return insufficient_sources=true, a one-line refusal_reason, empty html/claims and write NOTHING else. NEVER write an
+  article about missing coverage or about the sources themselves. Otherwise insufficient_sources=false and refusal_reason="".

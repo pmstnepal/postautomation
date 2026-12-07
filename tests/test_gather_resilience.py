@@ -133,7 +133,7 @@ def _entry(dom, title="Flood remains returned"):
 def texts(monkeypatch):
     monkeypatch.setattr(sg, "extract_source", lambda url, html, cap: {
         "url": url, "domain": sg.registrable_domain(url), "title": url, "publisher": sg.registrable_domain(url),
-        "date": None, "text": f"Unique story text about {url} " * 20 + url})
+        "date": None, "text": f"Flood remains returned: unique story text about {url} " * 20 + url})
 
 
 def test_topup_runs_once_for_one_source_and_adds_a_second(texts):

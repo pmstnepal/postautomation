@@ -17,7 +17,7 @@ from bs4 import BeautifulSoup
 
 from .common import (GNEWS, gnews_get, strip_disclaimers, allow_key, allow_lookup, fetch_feed, host_of, is_google_news_host, redact_url,
                      registrable_domain)
-from . import source_policy, syndication
+from . import relevance, source_policy, syndication
 from .config import category_limits
 from .trend_scout import edition_params, google_news_rss_url, hl_for
 
@@ -358,7 +358,7 @@ class PublisherIndex:
 def new_resolve_stats() -> Dict[str, int]:
     return {"considered": 0, "rejected_not_allowlisted": 0, "resolved_direct": 0, "resolved_decoder": 0,
             "resolved_publisher_feed": 0, "resolve_failed": 0, "skipped_non_article": 0, "topup_attempts": 0,
-            "topup_successes": 0}
+            "topup_successes": 0, "rejected_irrelevant": 0}
 
 
 def non_article_patterns(cfg: Dict[str, Any]) -> list:
@@ -499,7 +499,7 @@ def gather_topic(topic: Dict[str, Any], cfg: Dict[str, Any], allow: Dict[str, in
         news_search = lambda q, h: search_editions(q, h, editions)  # noqa: E731
     stats = stats if stats is not None else new_resolve_stats()
     diag = diag if diag is not None else {}
-    diag.update(fetch_failures=[], non_article=[], topup={"attempted": False, "added": 0}, usable=[])
+    diag.update(fetch_failures=[], non_article=[], topup={"attempted": False, "added": 0}, usable=[], irrelevant=[])
     pats = non_article_patterns(cfg)
     max_tier = source_policy.max_tier_for(cfg, cat)
     seen = seen if seen is not None else []
@@ -540,6 +540,12 @@ def gather_topic(topic: Dict[str, Any], cfg: Dict[str, Any], allow: Dict[str, in
                 continue
             if not s:
                 diag["fetch_failures"].append({"domain": dom, "error": "no readable article text", "tries": 1})
+                continue
+            covers, why = relevance.source_covers_topic(topic, s, cfg)
+            if not covers:   # e.g. a politics "Evening Briefing" for a film topic: never counts toward the source policy
+                stats["rejected_irrelevant"] += 1
+                diag["irrelevant"].append({"domain": dom, "title": str(s.get("title") or "")[:80], "why": why})
+                log.info("source %s rejected as irrelevant: %s", dom, why)
                 continue
             s["tier"] = tier
             s["publisher"] = s.get("publisher") or pub or dom
@@ -683,7 +689,7 @@ def run(ctx) -> Dict[str, Any]:
     limits = category_limits(cfg)
     n_cat: Counter = Counter()
     for t in ctx.read("scout")["topics"]:
-        if limits and n_cat[t.get("category")] >= limits.get(t.get("category"), 0):
+        if limits and n_cat[t.get("category")] >= limits.get(t.get("category"), 0) + 1:   # N + 1: one spare per category
             continue
         seen: list = []
         diag: Dict[str, Any] = {}
@@ -706,7 +712,7 @@ def run(ctx) -> Dict[str, Any]:
                                               "reason": "fewer than min_sources independent allowlisted sources", "detail": diag})
         if g:
             n_cat[t.get("category")] += 1
-        if len(kept) >= int(cfg["max_articles_per_run"]):
+        if len(kept) >= int(cfg["max_articles_per_run"]) + (len(limits) if limits else 0):
             break
     log.info("link resolution: %s", stats)
     out = {"topics": kept, "dropped": dropped, "resolve_stats": stats, "fetch_errors": errors,

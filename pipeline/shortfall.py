@@ -25,6 +25,8 @@ def explain_gather(entry: Dict[str, Any], gnews: Optional[Dict[str, Any]] = None
             parts.append(f"{dom} {err} after {tries} tries")
         else:
             parts.append(f"{dom}: {err}")
+    for ir in d.get("irrelevant") or []:
+        parts.append(f"{ir.get('domain')} source ({ir.get('title', '')[:50]!r}) did not cover the topic")
     if not usable and d.get("not_allowlisted"):
         parts.append(f"{d['not_allowlisted']} other link(s) came from sites that are not on the trusted list")
     if gnews and gnews.get("rate_limited"):

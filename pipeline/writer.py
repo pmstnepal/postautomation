@@ -1,6 +1,7 @@
 """Stage 3a: Sonnet writes one grounded article per topic (structured tool output)."""
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -42,8 +43,10 @@ WRITER_SCHEMA = {
                 "required": ["title", "description", "focus_keyword", "keywords"], "additionalProperties": False},
         "tags": {"type": "array", "items": {"type": "string"}},
         "confidence": {"type": "number"},
+        "insufficient_sources": {"type": "boolean"},
+        "refusal_reason": {"type": "string"},
     },
-    "required": ["title", "excerpt", "html", "claims", "seo", "tags", "confidence"],
+    "required": ["title", "excerpt", "html", "claims", "seo", "tags", "confidence", "insufficient_sources", "refusal_reason"],
     "additionalProperties": False,
 }
 
@@ -57,6 +60,11 @@ def format_sources(sources: List[Dict[str, Any]], tag: str = "source") -> str:
                       f'url="{escape_text(s["url"])}" date="{escape_text(s.get("date") or "")}">\n'
                       f'{escape_text(s["text"])}\n</{tag}>')
     return "\n".join(blocks)
+
+
+META_RE = re.compile(r"no (?:source )?coverage|sources? (?:do(?:es)? not|don't|did not|didn't) (?:cover|mention|contain|include|discuss)|"
+                     r"could(?: not|n't) find (?:any )?(?:source|coverage|information)|insufficient (?:source|coverage)|"
+                     r"(?:provided|supplied) sources? (?:do|does|contain|cover)", re.I)
 
 
 def validate_draft(draft: Dict[str, Any], n_sources: int) -> List[str]:
@@ -134,6 +142,13 @@ def write_article(llm, cfg: Dict[str, Any], topic: Dict[str, Any]) -> Dict[str, 
         return d
 
     draft = generate(user, f"writer:{topic['topic'][:30]}")
+    if draft.get("insufficient_sources") or META_RE.search(f"{draft.get('title', '')} {draft.get('html', '')}"):
+        # the sources do not cover the topic: no article (never write about missing coverage); treated like a failed verification
+        draft["insufficient_sources"] = True
+        draft["refusal_reason"] = str(draft.get("refusal_reason") or "the sources do not cover the topic")[:200]
+        draft["problems"] = [f"insufficient sources: {draft['refusal_reason']}"]
+        draft["seo_retry"], draft["seo_reasons"] = "none", []
+        return draft
     reason = seo_failure(cfg, topic, draft)
     if reason is None:
         draft["seo_retry"], draft["seo_reasons"] = "none", []

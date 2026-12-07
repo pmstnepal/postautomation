@@ -147,6 +147,9 @@ google_news_max_queries: 16
 google_news_max_gather_queries: 40
 # a topic must be about Nepal / Nepali people / Nepali works (marker in topic, query, keyword or tags; discovery items are Nepal by source)
 nepal_relevance_terms: [nepal, nepali, nepalese, kathmandu, pokhara, lalitpur, bhaktapur, biratnagar, himalaya, everest, sherpa, gurkha, dashain, tihar, nrn, anfa, kollywood nepal, "nepal-us"]
+# a fetched source counts toward the source policy only if it covers the topic (entity present + this share of the topic's terms)
+source_relevance_enabled: true
+source_relevance_min_ratio: 0.5
 category_counts: null          # set by --counts / --categories+--per-category: {category: posts wanted}; scout/gather/publish cap each category
 per_category: null             # set by --per-category: the scout/gatherer aim for N topics per selected category
 max_candidates: 80

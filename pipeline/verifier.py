@@ -470,9 +470,17 @@ def write_run(ctx) -> Dict[str, Any]:
     existing.setdefault("refused", [])
     done = {a["topic"]["topic"] for a in existing["articles"]}
     fresh = ctx.read("freshness")["decisions"]
+    from .config import category_limits
+    limits = category_limits(ctx.cfg) or {}
+    n_cat: Dict[str, int] = {}
+    for a in existing["articles"]:
+        n_cat[a["topic"].get("category")] = n_cat.get(a["topic"].get("category"), 0) + 1
     for topic in ctx.read("gather")["topics"]:
         if topic["topic"] in done:
             continue
+        cat = topic.get("category")
+        if cat in limits and n_cat.get(cat, 0) >= limits[cat] and (fresh.get(topic["topic"]) or {}).get("verdict") in ("NEW", "FOLLOW_UP"):
+            continue   # the gathered spare: written only if a draft of this category fails (see verify_run)
         d = fresh.get(topic["topic"])
         verdict = d.get("verdict") if isinstance(d, dict) else None
         if verdict == "DUPLICATE":
@@ -498,7 +506,12 @@ def write_run(ctx) -> Dict[str, Any]:
             ctx.write("write", existing)
             continue
         existing["failures"] = [f for f in existing["failures"] if f.get("topic") != topic["topic"]]
-        existing["articles"].append({"topic": topic, "draft": draft})
+        art = {"topic": topic, "draft": draft}
+        if draft.get("insufficient_sources"):   # no article: counts as a failed draft so the replacement logic moves on
+            art["verification"] = {"claims_verified": False, "quality_score": 0.0, "insufficient_sources": True,
+                                   "flags": [f"insufficient_sources: {draft.get('refusal_reason')}"], "fact_findings": [], "unclaimed": []}
+        existing["articles"].append(art)
+        n_cat[cat] = n_cat.get(cat, 0) + 1
         ctx.write("write", existing)  # persist after each article so a crash does not repay tokens
     ctx.write("write", existing)
     return existing
