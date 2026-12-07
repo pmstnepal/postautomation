@@ -374,25 +374,50 @@ def corroboration(monkeypatch):
     return src
 
 
-def test_human_edits_only_seo_fields(cfg, tmp_path, corroboration):
+def test_human_seo_only_issue_published_unchanged(cfg, tmp_path, corroboration):
     art = human_article()
     env, api = make_env(cfg, tmp_path, [art], human_llm(), enforce=True)
     rep = rv.review_article(env, "h1")
-    assert rep["decision"] == "fix_then_publish" and rep["published"] is True
-    put = api.ops("PUT")[0][2]
-    assert set(put) <= {"title", "slug", "content", "seoTitle", "seoDescription", "seoFocusKeyword", "tags"}
-    assert put["title"] == art["title"] and put["content"] == art["content"] and "excerpt" not in put
-    assert put["seoTitle"] == "Nepali film festival opens in Dallas"
+    assert rep["decision"] == "publish" and rep["published"] is True
+    assert not api.ops("PUT") and len(api.ops("PATCH")) == 1 and not rep["fixes"]
     assert api.arts["h1"]["title"] == art["title"] and api.arts["h1"]["content"] == art["content"]
-    assert all(f["kind"] == "seo" and f["reason"] for f in rep["fixes"])
+    assert rep.get("seo_notes")
 
 
 def test_human_never_gets_headline_or_body_change(cfg, tmp_path, corroboration):
     art = human_article(seoFocusKeyword="zebra crossing")
     greedy = dict(GOOD_SEO_FIX, focus_keyword="zebra crossing", headline="Zebra crossing film festival")
     env, api = make_env(cfg, tmp_path, [art], human_llm(seo=greedy), enforce=True)
+    rv.review_article(env, "h1")
+    assert not api.ops("PUT") and api.arts["h1"]["title"] == art["title"]
+
+
+def test_human_never_auto_topic_holds_without_writes(cfg, tmp_path, corroboration):
+    env, api = make_env(cfg, tmp_path, [human_article(category="politics")], human_llm(), enforce=True)
     rep = rv.review_article(env, "h1")
-    assert rep["decision"] == "hold" and not api.ops("PUT") and not api.ops("PATCH")
+    assert rep["decision"] == "hold" and "never_auto" in rep["decision_reason"] and not api.ops("PUT") and not api.ops("PATCH")
+
+
+def test_human_flag_puts_only_title_and_excerpt(cfg, tmp_path, corroboration):
+    env, api = make_env(cfg, tmp_path, [human_article()], human_llm("uncorroborated"), enforce=True)
+    art = dict(api.arts["h1"])
+    rep = rv.review_article(env, "h1")
+    assert rep["decision"] == "flag_for_author" and not api.ops("PATCH") and len(api.ops("PUT")) == 1
+    cur = api.arts["h1"]
+    assert cur["content"] == art["content"] and cur["seoTitle"] == art["seoTitle"] and cur["title"].startswith("[Needs update] ")
+
+
+def test_report_only_and_advisory_alias_never_write(cfg, tmp_path, corroboration, monkeypatch):
+    env, api = make_env(cfg, tmp_path, [bot_article()], bot_llm(*ALL_OK), enforce=False)
+    rv.review_article(env, "b1")
+    assert not api.ops("PUT") and not api.ops("PATCH")
+    seen = {}
+    monkeypatch.setattr(rv, "build_reviewer_api", lambda cfg, target, env=None: FakeApi([]))
+    monkeypatch.setattr(rv, "run_review", lambda env, *a, **k: seen.update(enforce=env.enforce) or {"_code": 0})
+    monkeypatch.setattr(rv, "ROOT", tmp_path)
+    assert rv.main(["--run-id", "z", "--advisory"]) == 0 and seen["enforce"] is False
+    assert rv.main(["--run-id", "z2", "--report-only"]) == 0 and seen["enforce"] is False
+    assert rv.main(["--run-id", "z3", "--enforce"]) == 0 and seen["enforce"] is True
 
 
 def test_human_uncorroborated_key_claim_holds(cfg, tmp_path, corroboration):
@@ -411,7 +436,7 @@ def test_human_contradicted_holds_and_minor_uncorroborated_passes(cfg, tmp_path,
         {"index": 0, "verdict": "uncorroborated", "supporting_source_idx": [], "note": ""},
         {"index": 1, "verdict": "corroborated", "supporting_source_idx": [0], "note": ""}]
     env, api = make_env(cfg, tmp_path, [human_article()], llm, enforce=True)
-    assert rv.review_article(env, "h1")["decision"] == "fix_then_publish"
+    assert rv.review_article(env, "h1")["decision"] == "publish"
 
 
 def test_human_no_independent_coverage_holds(cfg, tmp_path, monkeypatch):
@@ -440,7 +465,7 @@ def test_human_external_image_needs_credit(cfg, tmp_path, corroboration):
     art = human_article(featuredImage="https://images.example.org/p.jpg",
                         content="<p>The Nepali film festival opens in Dallas on Saturday with 20 films.</p><p>Photo: Ram Thapa.</p>")
     env, api = make_env(cfg, tmp_path, [art], human_llm(), enforce=True)
-    assert rv.review_article(env, "h1")["decision"] == "fix_then_publish"
+    assert rv.review_article(env, "h1")["decision"] == "publish"
 
 
 # ---- modes, caps, errors, reports ---------------------------------------------------------------------------------------
@@ -465,7 +490,7 @@ def test_enforce_records_reviewed_and_report_files(cfg, tmp_path):
     doc = rv.run_review(env, None, 48, 20, "local", run_dir)
     hist = json.loads((tmp_path / "runs" / "review_history.json").read_text())
     assert set(hist["reviewed"]) == {"a", "c"} and hist["reviewed"]["a"]["published"] is True
-    assert json.loads((run_dir / "review.json").read_text())["mode"] == "enforce"
+    assert json.loads((run_dir / "review.json").read_text())["mode"] == "review"
     assert "decision: publish" in (run_dir / "report.md").read_text(encoding="utf-8")
     assert doc["_code"] == 0
 
@@ -549,7 +574,7 @@ def test_review_prompt_is_separate_and_has_modes():
     assert load_prompt("reviewer") != load_prompt("verifier") and load_prompt("reviewer") != load_prompt("writer")
 
 
-def test_cli_defaults_to_advisory_and_local(monkeypatch, tmp_path):
+def test_cli_default_is_single_review_mode_local(monkeypatch, tmp_path):
     seen = {}
 
     def fake_build(cfg, target, env=None):
@@ -563,11 +588,9 @@ def test_cli_defaults_to_advisory_and_local(monkeypatch, tmp_path):
     monkeypatch.setattr(rv, "run_review", fake_run)
     monkeypatch.setattr(rv, "ROOT", tmp_path)
     assert rv.main(["--run-id", "x"]) == 0
-    assert seen == {"target": "local", "enforce": False, "lb": 48, "mx": 20, "ids": None}
-    assert rv.main(["--run-id", "y", "--target", "prod", "--enforce", "--ids", "a, b", "--lookback-hours", "6", "--max", "2"]) == 0
+    assert seen == {"target": "local", "enforce": True, "lb": 48, "mx": 20, "ids": None}
+    assert rv.main(["--run-id", "y", "--target", "prod", "--ids", "a, b", "--lookback-hours", "6", "--max", "2"]) == 0
     assert seen == {"target": "prod", "enforce": True, "lb": 6, "mx": 2, "ids": ["a", "b"]}
-    with pytest.raises(SystemExit):
-        rv.main(["--advisory", "--enforce"])
 
 
 def test_reviewer_never_uses_poster_credentials():

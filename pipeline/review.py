@@ -1,10 +1,11 @@
-"""Reviewer (Phase 2): the moderator bot checks recent pending posts (newsdesk bot AND real users) and, in
-enforce mode only, publishes the good ones.
+"""Reviewer (Phase 2): the moderator bot checks recent pending posts (newsdesk bot AND real users) in ONE mode:
+our bot's posts are enforced (fix + publish or hold); real users' posts are advisory (content/SEO never edited:
+flag title+excerpt, or publish as written, or hold for the owner).
 
-    python -m pipeline.review --target local|prod [--advisory | --enforce] [--ids a,b] [--lookback-hours 48] [--max N]
+    python -m pipeline.review --target local|prod [--ids a,b] [--ignore-lookback] [--lookback-hours 48] [--max N]
 
-Advisory (default) never writes: it reports what it WOULD do. Enforce may (1) PUT a minimal, reasoned fix and
-(2) PATCH status=published with the article's current reviewHash. Nothing is ever rejected or deleted here; a
+Hidden --report-only never writes (troubleshooting; --advisory is a deprecated alias). Otherwise: bot posts may get
+(1) a PUT with a minimal, reasoned fix; all publishable posts get (2) PATCH status=published with the article's current reviewHash. Nothing is ever rejected or deleted here; a
 failing article is held (left pending) with the report. Poster credentials are never read: login uses
 reviewer_credentials() (role moderator). Exit codes: 0 ok, 1 usage/config/login error, 2 budget exceeded.
 
@@ -21,6 +22,7 @@ import os
 import re
 import sys
 import time
+import unicodedata
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -195,6 +197,20 @@ def is_bot(art: Dict[str, Any], bot_ids) -> bool:
 
 def _has_term(text: str, term: str) -> bool:
     return re.search(r"(?<!\w)" + re.escape(term) + r"(?!\w)", text, re.I) is not None
+
+
+_DEV = "ऀ-ॿ"
+_NE_SUFFIX = ("(?:हरू(?:ले|को|मा|लाई)?|ले|को|का|की|मा|लाई|बाट|देखि|नै|हरु)?")
+
+
+def _has_never_term(text: str, term: str) -> bool:
+    """Never-auto matcher. English: case-insensitive match on word STARTS (stems: 'kill' hits killed/killing).
+    Devanagari: whole word (combining marks count as word characters) with common Nepali postpositions/plural."""
+    text = unicodedata.normalize("NFC", text or "")
+    term = unicodedata.normalize("NFC", term)
+    if re.search(f"[{_DEV}]", term):
+        return re.search(f"(?<![\\w{_DEV}])" + re.escape(term) + _NE_SUFFIX + f"(?![\\w{_DEV}])", text) is not None
+    return re.search(r"(?<!\w)" + re.escape(term), text, re.I) is not None
 
 
 def full_text(art: Dict[str, Any]) -> str:
@@ -429,7 +445,7 @@ def deterministic_gates(env: ReviewEnv, art: Dict[str, Any], kind: str) -> List[
     banned = [t for t in cfg.get("exclude_keywords", []) if _has_term(text, t)]
     gates.append(gate("banned_terms", not banned, f"found {banned}" if banned else "none"))
     never = [c for c in rv["never_auto_categories"] if c == cat.lower()] + \
-            [t for t in rv["never_auto_terms"] if _has_term(text, t)]
+            [t for t in rv["never_auto_terms"] if _has_never_term(text, t)]
     gates.append(gate("never_auto_keywords", not never,
                       f"politics/crime/health/deaths signal: {never}" if never else "none"))
     ent = env.hist["reviewed"].get(str(art.get("id")))
@@ -439,7 +455,10 @@ def deterministic_gates(env: ReviewEnv, art: Dict[str, Any], kind: str) -> List[
     gates.append(gate("excerpt_note", not note, "our review note is still the excerpt: original is restored" if note
                       else "none", fixable=True))
     why = publisher.seo_check(seo_payload(art))
-    gates.append(gate("seo", why is None, why or "seo contract met", fixable=True))
+    if kind == "human":   # a real user's SEO fields are never changed and never block: note only
+        gates.append(gate("seo", True, why or "seo contract met", warn=bool(why)))
+    else:
+        gates.append(gate("seo", why is None, why or "seo contract met", fixable=True))
     foot = parse_footer(art.get("content") or "")
     if kind == "bot":
         gates.append(gate("sources_footer", foot["present"] and bool(foot["sources"]),
@@ -910,8 +929,8 @@ def plan_sentence_removal(env: ReviewEnv, art: Dict[str, Any], model: Dict[str, 
 
 MARKER = "[Needs update] "
 EXCERPT_MARK = "Review:"
-FLAGGABLE = {"claims", "dates", "copying", "image_credit", "banned_terms", "never_auto_keywords", "never_auto_topic",
-             "flag_marker"}
+# never_auto_* is deliberately NOT flaggable: sensitive topics on human posts are held for the owner (no flag, no publish)
+FLAGGABLE = {"claims", "dates", "copying", "image_credit", "banned_terms", "flag_marker"}
 FLAG_MAX = 3
 FLAG_WINDOW_DAYS = 30
 TITLE_MAX = 500
@@ -1049,7 +1068,7 @@ def review_article(env: ReviewEnv, art_id: str) -> Dict[str, Any]:
     """Review one article; returns the report dict (never raises except BudgetExceeded)."""
     api = env.api
     rep: Dict[str, Any] = {"id": art_id, "gates": [], "model": {}, "unsourced_sentences": [], "fixes": [], "actions": [],
-                           "decision": "hold", "decision_reason": "", "record": True, "mode": "enforce" if env.enforce else "advisory"}
+                           "decision": "hold", "decision_reason": "", "record": True, "mode": "review" if env.enforce else "report-only"}
     try:
         art = api.get_article_by_id(art_id)
     except (ArticleApiError, requests.RequestException) as e:
@@ -1130,7 +1149,7 @@ def _evaluate(env: ReviewEnv, art: Dict[str, Any], kind: str, rep: Dict[str, Any
                        flag_plan={"reasons": reasons, "new_title": nt, "new_excerpt": ne, "original_title": ot,
                                   "original_excerpt": oe})
             if not env.enforce:
-                rep["actions"].append({"op": "none", "detail": "advisory mode: nothing written"})
+                rep["actions"].append({"op": "none", "detail": "report-only: nothing written"})
                 return
             _act(env, art, kind, rep)
             return
@@ -1176,7 +1195,9 @@ def _evaluate(env: ReviewEnv, art: Dict[str, Any], kind: str, rep: Dict[str, Any
     probe = dict(art, content=new_content or art.get("content"), title=new_title or art.get("title"),
                  **{k: v for k, v in fields.items() if k in ("excerpt", "seoTitle", "seoDescription")})
     seo_why = publisher.seo_check(seo_payload(probe))
-    if seo_why:
+    if seo_why and kind == "human":   # never touch a real user's SEO fields: report only
+        rep["seo_notes"] = [f"SEO weakness (not changed, author's content): {seo_why}"]
+    elif seo_why:
         probe_art = probe
         fix, notes = propose_seo_fix(env, probe_art, kind, seo_why)
         rep["seo_fix_notes"] = notes
@@ -1195,7 +1216,7 @@ def _evaluate(env: ReviewEnv, art: Dict[str, Any], kind: str, rep: Dict[str, Any
     rep["decision_reason"] = ("all gates pass after " + f"{len(rep['fixes'])} fix(es)") if kinds_ok else "all gates pass"
     rep["_plan"] = {"content": new_content, "title": new_title, "fields": fields}
     if not env.enforce:
-        rep["actions"].append({"op": "none", "detail": "advisory mode: nothing written"})
+        rep["actions"].append({"op": "none", "detail": "report-only: nothing written"})
         return
     _act(env, art, kind, rep)
 
@@ -1241,7 +1262,27 @@ def _put(env: ReviewEnv, art: Dict[str, Any], rep: Dict[str, Any], body: Dict[st
 def _act(env: ReviewEnv, art: Dict[str, Any], kind: str, rep: Dict[str, Any]) -> None:
     api, rv = env.api, env.rv
     min_age = int(rv["min_age_minutes_human"] if kind == "human" else rv["min_age_minutes"])
-    if rep["age_minutes"] is not None and rep["age_minutes"] < min_age and not rep.get("flag_count_prev"):
+    if rep["age_minutes"] is None:
+        _hold(rep, "unknown age: createdAt missing or unparseable")
+        return
+    if rep.get("flag_count_prev"):
+        # re-entry after a flag: there is no updatedAt, so the author's change counts from when we first saw the new hash
+        ent = env.hist["reviewed"].get(str(art["id"])) or {}
+        cur_hash = rep.get("review_hash_seen")
+        seen = ent.get("changed_seen") or {}
+        at = freshness.parse_dt(seen.get("at")) if seen.get("hash") == cur_hash else None
+        if at is None:
+            if env.enforce and ent:
+                ent["changed_seen"] = {"hash": cur_hash, "at": env.now.isoformat()}
+                env.save_history()
+            _hold(rep, f"deferred: change first seen now; waiting min_age={min_age} min", record=False)
+            rep["deferred"] = True
+            return
+        if (env.now - at).total_seconds() / 60 < min_age:
+            _hold(rep, f"deferred: change seen less than min_age={min_age} min ago", record=False)
+            rep["deferred"] = True
+            return
+    elif rep["age_minutes"] < min_age:
         _hold(rep, f"deferred: younger than min_age_minutes={min_age}", record=False)
         rep["deferred"] = True
         return
@@ -1448,7 +1489,7 @@ def summary_line(rep: Dict[str, Any]) -> str:
 
 def render_report(run_id: str, target: str, mode: str, reps: List[Dict[str, Any]], skipped, spent: float) -> str:
     out = [f"# Review {run_id}", "", f"target `{target}` | mode **{mode}** | articles {len(reps)} | spent ~${spent:.4f}", ""]
-    if mode == "advisory":
+    if mode == "report-only":
         out += ["_Advisory run: nothing was written. Nothing was marked reviewed._", ""]
     counts: Dict[str, int] = {}
     for r in reps:
@@ -1475,11 +1516,11 @@ def render_report(run_id: str, target: str, mode: str, reps: List[Dict[str, Any]
             out += ["", "Model flags: " + "; ".join(map(str, m["flags"]))]
         if r.get("flag_plan"):
             fp = r["flag_plan"]
-            out += ["", "Flag for author" + (" (proposed, NOT applied: advisory)" if mode == "advisory" else "") + ":",
+            out += ["", "Flag for author" + (" (proposed, NOT applied: report-only)" if mode == "report-only" else "") + ":",
                     f"- reasons: {fp['reasons']}", f"- original title: {fp['original_title']!r}",
                     f"- original excerpt: {fp['original_excerpt'][:200]!r}", f"- new title: {fp['new_title']!r}"]
         if r["fixes"]:
-            out += ["", "Fixes" + (" (proposed, NOT applied: advisory)" if mode == "advisory" else "") + ":"]
+            out += ["", "Fixes" + (" (proposed, NOT applied: report-only)" if mode == "report-only" else "") + ":"]
             out += [f"- {f['field']}: {f['before']!r} -> {f['after']!r} | reason: {f['reason']}" for f in r["fixes"]]
         if r["actions"]:
             out += ["", "HTTP/actions: " + json.dumps(r["actions"], ensure_ascii=False)]
@@ -1545,7 +1586,7 @@ def _run_locked(env, ids, lookback_hours, max_n, target, run_dir, ignore_lookbac
         log.error("ABORT: %s", e)
         code = EXIT_BLOCKED
     reps_out = [r for r in reps if r.get("decision") != "skip"]
-    mode = "enforce" if env.enforce else "advisory"
+    mode = "review" if env.enforce else "report-only"
     doc = {"run_id": env.run_id, "target": target, "mode": mode, "spent_usd": round(env.llm.spent, 6), "exit_code": code,
            "scope": {"selected": todo, "skipped": skipped}, "articles": [_clean(r) for r in reps_out]}
     (run_dir / "review.json").write_text(json.dumps(doc, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
@@ -1557,9 +1598,9 @@ def _run_locked(env, ids, lookback_hours, max_n, target, run_dir, ignore_lookbac
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="pipeline.review")
     ap.add_argument("--target", choices=["local", "prod"], default="local")
-    g = ap.add_mutually_exclusive_group()
-    g.add_argument("--advisory", action="store_true", help="report only, write nothing (default)")
-    g.add_argument("--enforce", action="store_true", help="apply fixes and publish articles that pass")
+    ap.add_argument("--report-only", action="store_true", help=argparse.SUPPRESS)   # troubleshooting: never writes
+    ap.add_argument("--advisory", action="store_true", help=argparse.SUPPRESS)      # deprecated alias of --report-only
+    ap.add_argument("--enforce", action="store_true", help=argparse.SUPPRESS)       # deprecated no-op
     ap.add_argument("--ids", help="comma-separated article ids (still pending, never reviewed, within the lookback unless --ignore-lookback)")
     ap.add_argument("--ignore-lookback", action="store_true", help="with --ids: also review ids older than the lookback")
     ap.add_argument("--lookback-hours", type=int)
@@ -1568,6 +1609,12 @@ def main(argv=None) -> int:
     ap.add_argument("--set", dest="sets", action="append", default=[], metavar="KEY=VALUE")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    if args.advisory:
+        log.warning("--advisory is deprecated: treated as --report-only (nothing is written)")
+        args.report_only = True
+    if args.enforce:
+        log.warning("--enforce is deprecated and ignored: there is a single review mode now")
+    write = not args.report_only
     if not publisher.automation_enabled():
         log.warning("AUTOMATION_ENABLED is false; exiting")
         return EXIT_OK
@@ -1588,9 +1635,9 @@ def main(argv=None) -> int:
     cfgmod.write_resolved(cfg, run_dir, None, {"review_cli": vars(args)})
     llm = LLM(cfg, usage_path=run_dir / "usage.json")
     if args.target == "prod":
-        log.warning("TARGET=PROD: live production API (mode=%s)", "enforce" if args.enforce else "advisory")
+        log.warning("TARGET=PROD: live production API (mode=%s)", "review" if write else "report-only")
     api = build_reviewer_api(cfg, args.target)
-    env = ReviewEnv(cfg, api, llm, ROOT, run_id, bool(args.enforce), base_url)
+    env = ReviewEnv(cfg, api, llm, ROOT, run_id, write, base_url)
     try:
         doc = run_review(env, ids, lookback, max_n, args.target, run_dir, bool(args.ignore_lookback))
     except ReviewLocked as e:

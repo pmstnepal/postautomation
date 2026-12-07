@@ -122,7 +122,7 @@ models:
 prices:
   claude-haiku-5-5:  {input: 0.10, output: 0.50, cache_write: 0.125, cache_read: 0.01}
   claude-sonnet-5-5: {input: 2.00, output: 10.00, cache_write: 2.50, cache_read: 0.10}
-# Reviewer (python -m pipeline.review, moderator bot). Advisory by default; --enforce publishes/fixes.
+# Reviewer (python -m pipeline.review, moderator bot). Single flow: bot posts are fixed+published or held; human posts published as written or flagged/held.
 review:
   lookback_hours: 48            # only pending posts created within this window (--lookback-hours)
   max_articles: 20              # per run (--max)
@@ -136,9 +136,18 @@ review:
   site_categories: [nepal-news, entertainment, sports, housing-rental]
   # Never auto-publish these topic classes (article category OR the model's topic_class) or any term below -> hold.
   never_auto_categories: [politics, crime, health, deaths]
-  never_auto_terms: [election, "political party", "prime minister", parliament, arrested, murder, homicide, rape,
-                     "shot dead", "died", "dies", "death toll", "passed away", funeral, outbreak, epidemic, cancer,
-                     vaccine, covid, suicide]
+  # Matched on title+excerpt+body, bot AND human posts. English = case-insensitive word-START stems (kill -> killed,
+  # killing); Devanagari = whole word incl. common postpositions. False positives (e.g. "deadline", "court" in
+  # "courtesy") just mean "held for the owner" - safe by design.
+  never_auto_terms: [kill, dead, death, died, dies, murder, homicide, suicide, "body found", funeral, obituary,
+                     "passed away", accident, crash, collision, injur, casualt,
+                     police, arrest, charged, court, verdict, sentence, jail, prison, rape, assault, robber, fraud,
+                     smuggl, drugs, "shot dead",
+                     election, minister, parliament, "political party", "party leader", government, protest, strike, bandh,
+                     hospital, disease, outbreak, epidemic, covid, cancer, vaccin, medicine,
+                     "मृत्यु", "मृत", "मारिए", "हत्या", "आत्महत्या", "दुर्घटना", "घाइते", "प्रहरी", "पक्राउ", "अदालत",
+                     "जेल", "बलात्कार", "चुनाव", "निर्वाचन", "मन्त्री", "प्रधानमन्त्री", "संसद", "सरकार", "आन्दोलन",
+                     "बन्द", "अस्पताल", "रोग", "महामारी", "खोप"]
   shingle_overlap_max: 0.6      # human posts: share of the article's 5-word shingles found in one source -> copying
   max_removed_fraction: 0.3     # bot fix: removing unsourced sentences may drop at most this share of the body text
   corroboration_recency_hours: 168

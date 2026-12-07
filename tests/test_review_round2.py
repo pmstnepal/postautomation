@@ -302,10 +302,10 @@ def test_bot_posts_are_never_flagged(cfg, tmp_path):
     assert rep["decision"] == "hold" and not api.ops("PUT") and "flag" not in rep
 
 
-def test_human_seo_only_issue_is_fixed_and_published(cfg, tmp_path, corroboration):
+def test_human_seo_only_issue_is_published_unchanged(cfg, tmp_path, corroboration):
     env, api = make_env(cfg, tmp_path, [human_article()], human_llm("corroborated"), enforce=True)
     rep = rv.review_article(env, "h1")
-    assert rep["decision"] == "fix_then_publish" and rep["published"] is True
+    assert rep["decision"] == "publish" and rep["published"] is True and not api.ops("PUT")
     assert not api.arts["h1"]["title"].startswith("[Needs update]")
 
 
@@ -414,3 +414,62 @@ def test_removal_falls_back_to_live_run_files_for_old_history(cfg, tmp_path):
     rep = rv.review_article(env, "b1")
     assert rep["decision"] == "fix_then_publish" and rep["published"] is True
     assert (tmp_path / "runs" / "20261206T232838Z" / "write.json").read_text() == before     # read-only
+
+
+# ---- never-auto floor (stems + Devanagari), unknown age, flagged re-entry -----------------------------------
+
+@pytest.mark.parametrize("text", [
+    "Actor killed in road accident", "Singer found dead at home", "Police arrested two men", "Court hears fraud case",
+    "Minister opens hospital", "Bandh called in Kathmandu", "Protesters gather", "Covid vaccine drive", "Drugs smuggling ring",
+    "सडक दुर्घटनामा अभिनेताको मृत्यु", "गायकको हत्या", "प्रहरीले पक्राउ गर्‍यो", "सरकारले चुनाव घोषणा गर्‍यो",
+    "अस्पतालमा उपचार", "खोपको अभियान", "घाइतेहरू अस्पताल पुर्‍याइए"])
+def test_never_auto_floor_matches(text):
+    terms = cfgmod_terms()
+    assert any(rv._has_never_term(text, t) for t in terms), text
+
+
+def test_never_auto_floor_word_boundaries():
+    terms = cfgmod_terms()
+    assert not any(rv._has_never_term("Concert at the stadium delights fans", t) for t in terms)
+    assert not any(rv._has_never_term("काठमाडौंमा नयाँ फिल्म रिलिज", t) for t in terms)
+    assert rv._has_never_term("रोगहरू बढे", "रोग") and not rv._has_never_term("रोगन लगाइयो", "रोग")
+
+
+def cfgmod_terms():
+    from pipeline import config as cfgmod
+    return cfgmod.load_config(None, {})["review"]["never_auto_terms"]
+
+
+@pytest.mark.parametrize("kind", ["bot", "human"])
+def test_keyword_hit_holds_and_never_publishes(cfg, tmp_path, corroboration, kind):
+    if kind == "bot":
+        art = bot_article(content=BOT_BODY.replace("Rescue teams", "An actor was killed in a crash. Rescue teams") + FOOTER)
+        env, api = make_env(cfg, tmp_path, [art], bot_llm(*ALL_OK), enforce=True)
+        rep = rv.review_article(env, "b1")
+    else:
+        art = human_article(title="सडक दुर्घटनामा अभिनेताको मृत्यु")
+        env, api = make_env(cfg, tmp_path, [art], human_llm("corroborated"), enforce=True)
+        rep = rv.review_article(env, "h1")
+    assert rep["decision"] == "hold" and "never_auto" in rep["decision_reason"]
+    assert not api.ops("PATCH") and not api.ops("PUT")
+
+
+def test_unknown_age_holds(cfg, tmp_path, corroboration):
+    art = human_article(createdAt="not-a-date")
+    env, api = make_env(cfg, tmp_path, [art], human_llm("corroborated"), enforce=True)
+    rep = rv.review_article(env, "h1")
+    assert rep["decision"] == "hold" and "unknown age" in rep["decision_reason"] and not api.ops("PATCH")
+
+
+def test_flagged_reentry_waits_min_age_after_first_seen_change(cfg, tmp_path, corroboration):
+    env, api = _flag_env(cfg, tmp_path, createdAt=ago(24))
+    rv.record_review(env, "h1", rv.review_article(env, "h1"))                 # flagged once
+    api.arts["h1"]["title"] = api.arts["h1"]["title"].replace("[Needs update] ", "") + "!"
+    rep = rv.review_article(env, "h1")                                         # first sighting of the change
+    assert rep["deferred"] and rep["record"] is False and not api.ops("PATCH")
+    assert env.hist["reviewed"]["h1"]["changed_seen"]["at"]
+    rep = rv.review_article(env, "h1")                                         # seen just now: still waiting
+    assert rep["deferred"] and not api.ops("PATCH")
+    env.hist["reviewed"]["h1"]["changed_seen"]["at"] = (NOW - timedelta(minutes=45)).isoformat()
+    rep = rv.review_article(env, "h1")
+    assert not rep.get("deferred")

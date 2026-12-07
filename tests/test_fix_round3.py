@@ -1,6 +1,7 @@
 """Fix round 3: history-based flag state, fallback reasons, parse_line, lock refresh, PUT fields, publisher names,
 --categories/--per-category. Offline."""
 import json
+from datetime import timedelta
 import os
 import sys
 from pathlib import Path
@@ -144,11 +145,19 @@ def _second(cfg, api, tmp_path, env):
     return e2
 
 
+def _after_wait(e2, aid="h1"):
+    """Re-entry after a flag defers until the changed hash was first seen >= min_age ago: first sighting, then age it."""
+    rep = rv.review_article(e2, aid)
+    assert rep["deferred"]
+    e2.hist["reviewed"][aid]["changed_seen"]["at"] = (NOW - timedelta(minutes=45)).isoformat()
+
+
 def test_title_cleared_note_kept_restores_excerpt_then_publishes(cfg, tmp_path, corroboration):
     env, api, orig = _flagged(cfg, tmp_path, corroboration)
     assert api.arts["h1"]["excerpt"].startswith("Review: ")
     api.arts["h1"]["title"] = orig["title"]
     e2 = _second(cfg, api, tmp_path, env)
+    _after_wait(e2)
     rep = rv.review_article(e2, "h1")
     assert rep["published"] is True and api.arts["h1"]["excerpt"] == orig["excerpt"]
     assert any(f["kind"] == "review_note" for f in rep["fixes"])
@@ -157,7 +166,9 @@ def test_title_cleared_note_kept_restores_excerpt_then_publishes(cfg, tmp_path, 
 def test_both_cleared_publishes_as_edited(cfg, tmp_path, corroboration):
     env, api, orig = _flagged(cfg, tmp_path, corroboration)
     api.arts["h1"].update(title=orig["title"], excerpt="Author rewrote this excerpt.")
-    rep = rv.review_article(_second(cfg, api, tmp_path, env), "h1")
+    e2 = _second(cfg, api, tmp_path, env)
+    _after_wait(e2)
+    rep = rv.review_article(e2, "h1")
     assert rep["published"] is True and api.arts["h1"]["excerpt"] == "Author rewrote this excerpt."
     assert not any(f["kind"] == "review_note" for f in rep["fixes"])
 
@@ -169,6 +180,7 @@ def test_note_excerpt_never_published_without_restore(cfg, tmp_path, corroborati
     assert not rv.is_marked({"title": "x", "excerpt": "Review: Kabaddi"}, env.hist["reviewed"]["h1"])
     api.arts["h1"]["title"] = orig["title"]
     e2 = _second(cfg, api, tmp_path, env)
+    _after_wait(e2)
     rv.review_article(e2, "h1")
     assert api.arts["h1"]["excerpt"] != note     # published only after the restore PUT
 

@@ -119,12 +119,19 @@ Owner rule 2026-12-06: no wrong date is ever published. LLMs never convert BS to
 
 ## Reviewer (Phase 2, moderator bot)
 
-    run_review.bat --target prod --advisory                       # default mode: report only, writes nothing
-    run_review.bat --target prod --enforce --ids <id,...>         # edits (SEO fields / flagged sentences) and publishes
-    python -m pipeline.review --target local [--advisory | --enforce] [--ids a,b] [--lookback-hours 48] [--max N]
+    run_review.bat --target prod [--ids <id,...>] [--ignore-lookback]
+    python -m pipeline.review --target local|prod [--ids a,b] [--ignore-lookback] [--lookback-hours 48] [--max N]
 
-Logs in as the review bot (`reviewbot.env`, role moderator; the newsdesk file is never read). `--target prod` and `--enforce`
-must be explicit; the default is `local` + advisory. Exit codes 0 ok, 1 input/login, 2 budget.
+ONE review mode (owner decision 2026-12-07). Our bot's posts are enforced: fix (unsourced sentences with pipeline-record
+agreement, wrong AD date span, SEO/tags, footer) and publish, or hold. Real users' posts are advisory: content and SEO
+fields are NEVER edited; the only writes are the flag (`[Needs update] ` title prefix + `Review: <reasons> — ` excerpt
+prefix, status stays pending), restoring the author's excerpt after they cleared the marker, and publishing as written.
+SEO-only weaknesses on human posts are report notes, not reasons to flag. Politics/crime/health/deaths on a human post
+-> hold for the owner (no flag, no publish). 3rd flag -> hold. Troubleshooting: hidden `--report-only` writes the report
+but never PUTs/PATCHes (`--advisory` is a deprecated alias; `--enforce` is a no-op).
+
+Logs in as the review bot (`reviewbot.env`, role moderator; the newsdesk file is never read). `--target prod`
+must be explicit; the default is `local`. Exit codes 0 ok, 1 input/login, 2 budget.
 - **Scope:** `GET /articles/all?status=pending` created within `--lookback-hours` (`review.lookback_hours`, 48) and never
   reviewed before (`runs/review_history.json`; once reviewed = out forever, even if still pending or edited). `--ids` skips
   the lookback only (still pending, still never reviewed). Advisory runs record separately and never mark reviewed.
@@ -138,11 +145,10 @@ must be explicit; the default is `local` + advisory. Exit codes 0 ok, 1 input/lo
   Human: Haiku extracts key claims, Google News (both editions) is searched for independent allowlisted coverage, each claim is
   corroborated / uncorroborated / contradicted; copying (5-word shingle overlap >= `review.shingle_overlap_max` 0.6) and
   external-image credit are gates. Prompt: `pipeline/prompts/reviewer.md` (never the writer/verifier prompts).
-- **Decisions:** bot = fix and publish (`publish` / `fix_then_publish`) or `hold`. Human = `publish`, `fix_then_publish` (SEO fields only), `flag_for_author` or `hold`. `flag_for_author` (enforce only; human posts, author-fixable failures: claims, dates, copying, image credit, excluded terms, sensitive topics) PUTs `[Needs update] ` + title and `Review: <reasons> — ` + excerpt (<= 280 chars, fixed templates + the specific finding; body/tags/SEO untouched; originals stored in `review_history.json` and the report). A flagged post is reviewed again only when its reviewHash changed AND the title marker was removed (within 30 days of the flag); the 3rd failure holds for a human moderator. Posts whose title starts `[Needs update]` or excerpt starts `Review:` are never published. Nothing is ever
+- **Decisions:** bot = fix and publish (`publish` / `fix_then_publish`) or `hold`. Human = `publish` (as written), `flag_for_author` or `hold`. `flag_for_author` (human posts, author-fixable failures: claims, dates, copying, image credit, excluded terms) PUTs `[Needs update] ` + title and `Review: <reasons> — ` + excerpt (<= 280 chars, fixed templates + the specific finding; body/tags/SEO untouched; originals stored in `review_history.json` and the report). A flagged post is reviewed again only when its reviewHash changed AND the title marker was removed (within 30 days of the flag); the 3rd failure holds for a human moderator. Posts whose title starts `[Needs update]` or excerpt starts `Review:` are never published. Nothing is ever
   rejected or deleted. Contradicted, uncorroborated key claim, never-auto topic, any failed non-fixable gate or any error -> hold.
-- **Allowed fixes (enforce only; advisory lists them as proposed):** bot - remove ONLY whole sentences flagged unsupported by the reviewer AND confirmed by the pipeline's own verifier record in `content_history.json` (no record = hold; exact sentence, exactly once, <= `review.max_removed_fraction` of the body), replace a wrong AD date value, rewrite seoTitle/seoDescription/
-  seoFocusKeyword/tags (headline only if needed for the focus-keyword rule); bot - an old-style footer (list + AI line) is rebuilt as the compact line from the SAME links/credit (`footer` fix); human - ONLY seoTitle/seoDescription/
-  seoFocusKeyword/tags. Every fix carries a reason. Applied with `PUT /articles/{id}` (status untouched, changed fields +
+- **Allowed fixes (bot posts; `--report-only` lists them as proposed):** bot - remove ONLY whole sentences flagged unsupported by the reviewer AND confirmed by the pipeline's own verifier record in `content_history.json` (no record = hold; exact sentence, exactly once, <= `review.max_removed_fraction` of the body), replace a wrong AD date value, rewrite seoTitle/seoDescription/
+  seoFocusKeyword/tags (headline only if needed for the focus-keyword rule); bot - an old-style footer (list + AI line) is rebuilt as the compact line from the SAME links/credit (`footer` fix); human - none (no content/SEO edits; only the flag, excerpt restore and publish). Every fix carries a reason. Applied with `PUT /articles/{id}` (status untouched, changed fields +
   title/slug/content), then re-GET (new hash), all gates again, re-GET + hash compare, `PATCH /articles/{id}/status`. A 409
   CONTENT_CHANGED or a hash drift stops that article (recorded, never retried).
 - **Limits:** `review.max_publish_per_day` (5, UTC day), `review.min_age_minutes` (0, bot) / `min_age_minutes_human` (30), exclusive `runs/review.lock` (stale after 30 min), `--ids` still obeys the lookback unless `--ignore-lookback`. Human claims must each quote a body span and cover >= `review.human_min_claim_coverage` (0.7) of the factual sentences; an external image needs a credit line in the same or next block. Before every PUT the article is re-fetched and the write stops if its reviewHash changed since the review began (the API PUT has no hash precondition yet: server-side follow-up for pmst-api). Deferred (cap/age) and errored
