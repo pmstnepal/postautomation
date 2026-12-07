@@ -394,9 +394,18 @@ def event_dates(texts: Iterable[str]) -> List[date]:
     return out or [datetime.now(timezone.utc).date()]
 
 
+def default_article_date(pub_dates: List[date]) -> date:
+    """The date the article is published (today). Tests replace this with the source date so fixtures are clock-independent."""
+    return datetime.now(timezone.utc).date()
+
+
 class Corpus:
-    def __init__(self, texts: Iterable[str], exempt: str = ""):
+    def __init__(self, texts: Iterable[str], exempt: str = "", pub_dates: Optional[List[date]] = None,
+                 article_date: Optional[date] = None):
         self.texts = [str(t or "") for t in texts]
+        self.pub_dates = sorted(set(pub_dates or []))                 # SOURCE publication dates (relative dates resolve against these)
+        self.article_date = article_date or default_article_date(self.pub_dates)
+        self._conflicts = None
         self.norm = normalize(" ".join(self.texts + [exempt]))
         facts = [extract_facts(t) for t in self.texts]
         self.names = [n for f in facts for n in f["names"]]
@@ -418,9 +427,14 @@ class Corpus:
         self.nepali = bool(letters) and sum(1 for ch in letters if _is_dev(ch)) / len(letters) >= 0.3   # Nepali-language sources
 
 
-def corpus_for_sources(sources: List[Dict[str, Any]], extra: Iterable[str] = (), exempt: str = "") -> Corpus:
+def corpus_for_sources(sources: List[Dict[str, Any]], extra: Iterable[str] = (), exempt: str = "",
+                       article_date: Optional[date] = None) -> Corpus:
+    from . import date_checks
     texts = [f"{s.get('text', '')} {s.get('title', '')} {s.get('date') or ''} {s.get('publisher') or ''}" for s in sources]
-    return Corpus(texts + list(extra), exempt)
+    pubs = [d for d in (date_checks.parse_date(s.get("date")) for s in sources) if d]
+    c = Corpus(texts + list(extra), exempt, pubs, article_date)
+    c.source_texts = [str(s.get("text", "")) for s in sources]
+    return c
 
 
 def exempt_text(topic: Dict[str, Any], cfg: Optional[Dict[str, Any]] = None) -> str:
@@ -431,8 +445,8 @@ def exempt_text(topic: Dict[str, Any], cfg: Optional[Dict[str, Any]] = None) -> 
     return " ".join(list(BRAND) + pubs + [str(fu.get("prior_title", ""))])
 
 
-def corpus_for_topic(topic: Dict[str, Any], cfg: Optional[Dict[str, Any]] = None) -> Corpus:
-    return corpus_for_sources(topic.get("sources") or [], exempt=exempt_text(topic, cfg))
+def corpus_for_topic(topic: Dict[str, Any], cfg: Optional[Dict[str, Any]] = None, article_date: Optional[date] = None) -> Corpus:
+    return corpus_for_sources(topic.get("sources") or [], exempt=exempt_text(topic, cfg), article_date=article_date)
 
 
 # ---- matching -------------------------------------------------------------------------------------------------
@@ -579,9 +593,20 @@ def check_fields(fields: Dict[str, Any], c: Corpus, include_dates: bool = True) 
             if not ok:
                 add("time", "refuse", where, t["raw"], exp, f"time {t['raw']!r} in {where} matches no source time"
                     + (f" (conversion gives {exp})" if exp else ""))
-    for where, txt in texts.items():   # weekday <-> date consistency (reality check, not a source comparison)
+    from . import date_checks
+    ref = max(c.pub_dates) if c.pub_dates else (max(c.dates) if c.dates else c.article_date)
+    if c._conflicts is None:
+        c._conflicts = date_checks.date_conflicts(getattr(c, "source_texts", c.texts), ref) if len(c.texts) > 1 else []
+    for where, txt in texts.items():   # EVERY date, from any source: weekday, relative, plausibility, cross-source agreement
         for f in weekday_findings(txt, c.dates, c.texts, where):
             add(f["kind"], f["severity"], where, f["found"], f["expected"], f["message"])
+        skip = [(txt.find(p["phrase"]), txt.find(p["phrase"]) + len(p["phrase"])) for p in weekday_pairs(txt, ref) if p["phrase"] in txt]
+        found_rel = date_checks.check_relative(txt, where, max(c.pub_dates) if c.pub_dates else None, c.article_date, skip)
+        for f in found_rel + date_checks.check_plausibility(txt, where, max(c.pub_dates) if c.pub_dates else None) + \
+                date_checks.check_conflicts(txt, where, c._conflicts, ref):
+            if (f["kind"], f["found"]) not in seen:
+                add(f["kind"], f["severity"], where, f["found"], f.get("expected"), f["message"])
+                findings[-1].update({k: v for k, v in f.items() if k in ("resolved", "repairable", "sentence")})
     if include_dates:
         res = nepali_dates.check_draft(texts, c.texts)
         for p in res["problems"]:
@@ -642,6 +667,12 @@ def weekday_pairs(text: str, ref: date) -> List[Dict[str, Any]]:
         phrase = text[s0 - len(mb.group(0)) if False else (s0 - (len(text[max(0, s0 - 25):s0]) - mb.start())) if mb else s0: e0 + (ma.end() if ma else 0)]
         out.append({"phrase": phrase.strip(), "weekday": WEEKDAY_NAMES[wd], "actual": WEEKDAY_NAMES[ad.weekday()], "ok": ad.weekday() == wd,
                     "key": (wd, r["calendar"], r["m"], r["d"], r.get("y")), "date": ad})
+    from . import date_checks   # 'Sunday 5 December', 'Sun, Dec 5', '5th December (Sunday)' ...
+    for p in date_checks.weekday_date_phrases(str(text or ""), ref):
+        if any(p["phrase"] in q["phrase"] or q["phrase"] in p["phrase"] for q in out):
+            continue
+        out.append({"phrase": p["phrase"], "weekday": WEEKDAY_NAMES[p["wd"]], "actual": WEEKDAY_NAMES[p["date"].weekday()],
+                    "ok": p["date"].weekday() == p["wd"], "key": p["key"], "date": p["date"]})
     return out
 
 
@@ -750,6 +781,21 @@ def unresolved(findings: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 # ---- writer facts table ----------------------------------------------------------------------------------------------
 
+def date_checks_notes(c: "Corpus") -> Dict[str, Any]:
+    from . import date_checks
+    ref = max(c.pub_dates) if c.pub_dates else c.article_date
+    return date_checks.source_date_notes(getattr(c, "source_texts", c.texts), c.pub_dates, ref)
+
+
+def date_check_summary(c: "Corpus", findings: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Recorded in verify results and summary.json (`date_checks`)."""
+    notes = date_checks_notes(c)
+    kinds = ("weekday", "relative_date", "date_plausibility", "date_conflict", "date")
+    return {"source_pub_dates": notes["pub"], "article_date": c.article_date.isoformat(), "relative_in_sources": notes["relative"],
+            "conflicts": notes["conflicts"], "findings": [{k: f.get(k) for k in ("kind", "where", "found", "expected", "status", "message")}
+                                                           for f in findings if f["kind"] in kinds]}
+
+
 def facts_table(sources: List[Dict[str, Any]], max_items: int = 40) -> str:
     """Deterministic table the writer must copy from (names/places/numbers/quotes exactly; converted times)."""
     c = corpus_for_sources(sources)
@@ -765,7 +811,11 @@ def facts_table(sources: List[Dict[str, Any]], max_items: int = 40) -> str:
             times.append(f'{format_pair(t["h"], t["m"], z, c.dates[0], to)} [source: "{t["raw"]}"]')
         else:
             times.append(f'{t["raw"]} (no zone in the source; write it exactly so)')
-    rows = [("NAMES (source spelling)", names), ("PLACES (source spelling)", places), ("NUMBERS", nums),
+    notes = date_checks_notes(c)
+    rows = [("SOURCE PUBLICATION DATES", notes["pub"]),
+            ("RELATIVE DATES IN THE SOURCES, resolved by code (write the absolute date, never 'yesterday'/'today'/'on Monday')", notes["relative"]),
+            ("DATE CONFLICTS between sources (say 'Reports differ on the date' or leave the date out)", notes["conflicts"]),
+            ("NAMES (source spelling)", names), ("PLACES (source spelling)", places), ("NUMBERS", nums),
             ("QUOTES (verbatim only)", [f'"{q}"' for q in quotes]), ("TIMES (converter output)", times)]
     return "\n".join(f"{k}: " + ("; ".join(v) if v else "none") for k, v in rows)
 
@@ -778,6 +828,12 @@ def plain_english(f: Dict[str, Any]) -> str:
         return f'the name "{found}" looks different from the sources, which write "{exp}"; please check the spelling'
     if k == "place" and exp:
         return f'the place "{found}" is written "{exp}" in the sources; please check the spelling'
+    if k == "relative_date":
+        return f'"{found}" is a relative date; the source meant {exp}. Please write the date out'
+    if k == "date_plausibility":
+        return f'the date "{found}" does not fit the source date (too far in the future or too old)'
+    if k == "date_conflict":
+        return f'the sources disagree on the date "{found}"; please say that reports differ or leave the date out'
     if k == "weekday":
         return f'the weekday in "{found}" does not match the date (that date is a {exp}); please fix the weekday or the date'
     if k == "time" and exp:

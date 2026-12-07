@@ -145,6 +145,7 @@ def _gate(html, src_text=SRC_BS):
     allow = sg.build_allowlist(c)
     a, dec = article(), {"T": {"verdict": "NEW"}}
     a["topic"]["sources"][0]["text"] = src_text
+    a["topic"]["sources"][0]["date"] = "2024-12-01"      # a 2024 source: its BS/AD dates are not "absurdly old" for it
     a["draft"]["html"] = html
     payload = publisher.build_payload(c, a, {}, "pending")
     return publisher.gate_check(c, a, dec, payload, allow)

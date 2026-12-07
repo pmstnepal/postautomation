@@ -5,7 +5,7 @@ from typing import Any, Dict, List
 
 from bs4 import BeautifulSoup
 
-from . import core_facts, nepali_dates
+from . import core_facts, date_checks, nepali_dates
 from .common import escape_text, prompt_tag, redact_url, safe_float, safe_int
 from .llm import BudgetExceeded, load_prompt
 from .writer import format_sources
@@ -415,6 +415,12 @@ def verify_article(llm, cfg: Dict[str, Any], topic: Dict[str, Any], draft: Dict[
         if f["kind"] == "weekday" and f.get("where") == "content" and core_facts.repair_weekday(draft, f):
             f["status"] = "fixed"
             fact_fixes.append({"kind": "weekday", "from": f["found"], "to": "(dropped)"})
+        elif f["kind"] == "relative_date" and f.get("where") == "content" and date_checks.repair_relative(draft, f):
+            f["status"] = "fixed"
+            fact_fixes.append({"kind": "relative_date", "from": f["found"], "to": f["expected"]})
+        elif f["kind"] == "date_conflict" and f.get("where") == "content" and date_checks.repair_conflict(draft, f):
+            f["status"] = "fixed"
+            fact_fixes.append({"kind": "date_conflict", "from": f["found"], "to": "(sentence dropped)"})
     if fact_fixes:   # re-run the whole check on the repaired draft; only what is still wrong blocks
         fixed = [f for f in fact_findings if f.get("status") == "fixed"]
         fact_findings = fixed + core_facts.check_fields(core_facts.draft_fields(draft, caps), corpus, include_dates=True)
@@ -444,6 +450,7 @@ def verify_article(llm, cfg: Dict[str, Any], topic: Dict[str, Any], draft: Dict[
                            and not date_problems and not fact_block and not (single and unclaimed) and not contested and not sent_block,
         "single_source": single, "removed_disclaimers": removed_disclaimers, "advisory_notes": advisory, "attribution_repairs": repairs, "sentence_verdicts": sent_verdicts,
         "fact_findings": fact_findings,
+        "date_checks": core_facts.date_check_summary(corpus, fact_findings),
         "removed_unsupported": removed,
         "date_findings": dates["findings"],
         "date_problems": date_problems,

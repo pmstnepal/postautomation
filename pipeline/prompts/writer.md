@@ -41,6 +41,13 @@ DATES (Bikram Sambat / BS calendar; strict, checked by code)
 - Never present a BS year (2070-2100) as an AD year. If a source gives only BS, keep BS (plus the table's AD).
 - Do not introduce any date that is not in the sources or the table.
 
+DATES (every source, always double-checked by code)
+- The facts table lists each source's publication date, its relative phrases ("yesterday", "on Monday", "last week") already
+  resolved to absolute days, and date conflicts. Write ABSOLUTE dates; never copy "yesterday/today/tomorrow/on Monday/last week".
+- A weekday may be written only together with its correct date (the table's weekday); if a source's weekday and date disagree, leave
+  the weekday out. If two sources give different dates for the same event write "Reports differ on the date" or omit the date.
+- No date after the sources' publication date unless the sentence says it is scheduled/upcoming.
+
 CORE FACTS (strict, checked by code; owner rule 2026-12-07)
 - The user message has a FACTS TABLE built by code from the sources. Use ONLY names, places, numbers, quotes and times
   that are in the sources/table. Copy names and place spellings exactly as the table gives them, numbers exactly (no

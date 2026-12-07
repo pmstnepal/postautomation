@@ -33,3 +33,13 @@ def _legacy_never_auto_terms(request, monkeypatch):
             rv["never_auto_terms"] = [t for t in rv["never_auto_terms"] if t not in NEW_NEVER_AUTO_TERMS]
         return c
     monkeypatch.setattr(cfgmod, "load_config", wrapped)
+
+
+@pytest.fixture(autouse=True)
+def _article_date_is_the_source_date(request, monkeypatch):
+    """Fixtures carry fixed source dates: unless a test sets `article_date` itself the article is 'published' on the source date, so
+    the relative-date check does not depend on the real clock."""
+    if request.node.get_closest_marker("real_clock"):
+        return
+    from pipeline import core_facts
+    monkeypatch.setattr(core_facts, "default_article_date", lambda pubs: max(pubs) if pubs else core_facts.datetime.now(core_facts.timezone.utc).date())

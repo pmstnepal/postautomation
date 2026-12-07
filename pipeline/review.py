@@ -708,14 +708,20 @@ def fact_fixable(f: Dict[str, Any]) -> bool:
 
 def fact_flaggable(f: Dict[str, Any]) -> bool:
     """Users' posts: clear mismatches only (spelling variant, wrong time conversion, a look-alike of a sourced name)."""
-    return fact_fixable(f) or (f["kind"] in ("name", "weekday") and bool(f.get("expected")))
+    return fact_fixable(f) or f["kind"] in ("date_conflict", "date_plausibility") or (
+        f["kind"] in ("name", "weekday", "relative_date") and bool(f.get("expected")))
 
 
-def facts_check(env: ReviewEnv, art: Dict[str, Any], srcs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    corpus = core_facts.corpus_for_sources([x for x in srcs if x.get("loaded", True)], exempt=" ".join(core_facts.BRAND))
-    return core_facts.check_fields(core_facts.payload_fields(seo_payload(art) | {"title": art.get("title"), "content": art.get("content"),
+def facts_check(env: ReviewEnv, art: Dict[str, Any], srcs: List[Dict[str, Any]], human: bool = False) -> List[Dict[str, Any]]:
+    created = freshness.parse_dt(art.get("createdAt"))
+    corpus = core_facts.corpus_for_sources([x for x in srcs if x.get("loaded", True)], exempt=" ".join(core_facts.BRAND),
+                                           article_date=created.date() if created else env.now.date())
+    out = core_facts.check_fields(core_facts.payload_fields(seo_payload(art) | {"title": art.get("title"), "content": art.get("content"),
                                                                               "excerpt": art.get("excerpt")}),
                                    corpus, include_dates=False)
+    if human:   # a corroboration source is ANOTHER article: its publication date says nothing about the user's relative phrases
+        out = [f for f in out if f["kind"] not in ("relative_date", "date_conflict", "date_plausibility")]
+    return out
 
 
 def facts_gate(findings: List[Dict[str, Any]], kind: str) -> Dict[str, Any]:
@@ -1517,7 +1523,7 @@ def _evaluate(env: ReviewEnv, art: Dict[str, Any], kind: str, rep: Dict[str, Any
             gates.append(claims_gate_human(model))
             if model["sources"]:
                 gates.append(copy_gate(env, art, model["sources"]))
-                ff = facts_check(env, art, model["sources"])
+                ff = facts_check(env, art, model["sources"], human=True)
                 model["fact_findings"] = ff
                 rep["fact_findings"] = ff
                 gates.append(facts_gate(ff, kind))
