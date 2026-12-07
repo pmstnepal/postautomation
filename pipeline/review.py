@@ -1215,6 +1215,27 @@ def bucket_for(env: ReviewEnv, rep: Dict[str, Any]) -> Tuple[Optional[str], str]
     return bucket, reason
 
 
+FIX_LABELS = {"remove_sentence": "removed unsupported sentence", "seo": "SEO fields", "headline": "headline for the SEO keyword",
+              "date": "date", "fact": "fact spelling", "footer": "footer", "review_note": "excerpt restored"}
+
+
+def fix_labels(fixes: List[Dict[str, Any]]) -> List[str]:
+    out: Dict[str, int] = {}
+    for f in fixes or []:
+        k = FIX_LABELS.get(f.get("kind"), str(f.get("kind")))
+        out[k] = out.get(k, 0) + 1
+    return [k if n == 1 else f"{k} x{n}" for k, n in out.items()]
+
+
+def check_line(rep: Dict[str, Any]) -> str:
+    """Short independent-check summary for the owner card: '3/4 sentences supported, facts OK, fixed: SEO fields'."""
+    cs = rep.get("check_summary") or {}
+    if not cs.get("total"):
+        return "no sentence-level check available"
+    fixed = fix_labels(rep.get("fixes"))
+    return (f"{cs['supported']}/{cs['total']} sentences supported, facts OK" + (f", fixed: {', '.join(fixed)}" if fixed else ""))
+
+
 def _bucket_core(env: ReviewEnv, rep: Dict[str, Any]) -> Tuple[Optional[str], str]:
     """-> (bucket, owner_reason). Bot posts: published | awaiting_owner | not_recommended. Human posts keep their own
     outcomes (published | flagged_for_author | awaiting_owner for a sensitive-topic hold | hold). Nothing is deleted."""
@@ -1232,15 +1253,22 @@ def _bucket_core(env: ReviewEnv, rep: Dict[str, Any]) -> Tuple[Optional[str], st
     recorded = bool(rep.get("record") or rep.get("write_attempted")) and not rep.get("deferred")   # review_history: once-only
     if rep.get("deferred"):   # unrecorded: the next review run really will retry it
         return "awaiting_owner", f"review deferred: {why}. It will be retried by the next review run; you can also approve it on the site."
+    if rep.get("stopped"):   # article changed / outcome unknown: never described as a completed check
+        return "awaiting_owner", f"held: review stopped ({why}). Check: look at it on the site; it will not be re-reviewed automatically."
     if dec in ("publish", "fix_then_publish"):
         return "awaiting_owner", f"held: {why}. Check: review it on the site (it will not be re-reviewed automatically)."
     sens_gates = [g for g in bad if g["name"] in SENSITIVE_GATES]
+    if rep.get("no_publish") and kind == "bot" and rep.get("no_publish_ok"):   # check passed AND the fix step really finished
+        txt = "; ".join(dict.fromkeys(str(g["detail"])[:140] for g in sens_gates)) or why
+        return "awaiting_owner", f"Sensitive topic ({txt}) - needs your approval. Independent check: {check_line(rep)}"
     sensitive_only = bool(names) and names <= SENSITIVE_GATES
     sens_text = "; ".join(dict.fromkeys(str(g["detail"])[:140] for g in sens_gates)) or why
     if kind == "human":
         return ("awaiting_owner", f"Sensitive topic ({sens_text}) - needs your approval. Check: the facts and wording.") \
             if sensitive_only else ("hold", why)
-    if sensitive_only:
+    if why.startswith("gates failed after fix"):
+        return "not_recommended", f"failed after the fix: {why}. Next: {NEXT_STEP_NOT_RECOMMENDED}."
+    if sensitive_only and not rep.get("no_publish"):
         return "awaiting_owner", f"Sensitive topic ({sens_text}) - needs your approval. Check: the facts and wording before approving."
     claims = [c for c in (rep.get("model") or {}).get("claims", [])]
     contradicted = [c for c in claims if c.get("verdict") == "contradicted"]
@@ -1248,7 +1276,7 @@ def _bucket_core(env: ReviewEnv, rep: Dict[str, Any]) -> Tuple[Optional[str], st
     if hard or contradicted:
         first = _gate_line(hard[0]) if hard else f"claims: contradicted: {contradicted[0]['sentence'][:100]!r}"
         return "not_recommended", f"failed {first}. Next: {NEXT_STEP_NOT_RECOMMENDED}."
-    after = [g for g in (rep.get("gates_after_fix") or []) if not g["ok"]]
+    after = [g for g in (rep.get("gates_after_fix") or []) if not g["ok"] and g["name"] not in SENSITIVE_GATES]
     if after:
         return "not_recommended", f"failed after the fix: {_gate_line(after[0])}. Next: {NEXT_STEP_NOT_RECOMMENDED}."
     if any(g["name"] == "seo" for g in bad):
@@ -1298,7 +1326,7 @@ def update_awaiting_owner(env: ReviewEnv, reps: List[Dict[str, Any]]) -> List[Di
         if r["bucket"] in OWNER_BUCKETS:
             keep.append({"id": aid, "title": r.get("title"), "slug": r.get("slug"), "created": r.get("created_at"),
                          "bucket": r["bucket"], "reason": r.get("owner_reason"), "review_run_id": env.run_id,
-                         "at": env.now.isoformat()})
+                         "at": env.now.isoformat(), **({"check": check_line(r)} if r.get("check_summary") else {})})
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(keep, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
@@ -1380,6 +1408,9 @@ def review_article(env: ReviewEnv, art_id: str) -> Dict[str, Any]:
     """Review one article; returns the report dict (never raises except BudgetExceeded). Adds `bucket` + `owner_reason`."""
     rep = _review_article_core(env, art_id)
     rep["bucket"], rep["owner_reason"] = bucket_for(env, rep)
+    if rep.get("check_summary") is not None:
+        rep["check_summary"]["fixes"] = fix_labels(rep.get("fixes"))
+        rep["check_line"] = check_line(rep)
     return rep
 
 
@@ -1432,7 +1463,10 @@ def _evaluate(env: ReviewEnv, art: Dict[str, Any], kind: str, rep: Dict[str, Any
     if kind == "human":
         dg, date_probs = dates_gate(art, kind, [])
         gates.append(dg)
-    hard = lambda: [g for g in gates if not g["ok"] and not g["fixable"]]   # noqa: E731
+    # BOT posts on a never-auto topic still get the whole check + the usual fixes (owner decision 2026-12-07); they are only
+    # never published. Human posts keep the short-circuit.
+    hard = lambda: [g for g in gates if not g["ok"] and not g["fixable"]   # noqa: E731
+                    and not (kind == "bot" and g["name"] in SENSITIVE_GATES)]
     model, srcs, removal = {}, [], None
     if not hard():
         gates.append(freshness_gate(env, art, kind))
@@ -1480,6 +1514,11 @@ def _evaluate(env: ReviewEnv, art: Dict[str, Any], kind: str, rep: Dict[str, Any
         if kind == "human" and model else {})
     if kind == "bot":
         rep["unsourced_sentences"] = [c["sentence"] for c in model.get("claims", []) if c["verdict"] == "unsupported"]
+        cl = model.get("claims", [])
+        rep["check_summary"] = {"supported": sum(1 for c in cl if c["verdict"] in CLAIM_PASS), "total": len(cl),
+                                "unsupported": rep["unsourced_sentences"][:10],
+                                "contradicted": [c["sentence"] for c in cl if c["verdict"] == "contradicted"][:10],
+                                "fixes": []}
         rep["sources_checked"] = [{k: s.get(k) for k in ("url", "domain", "tier", "loaded", "error")} for s in srcs]
 
     blockers = hard()
@@ -1572,8 +1611,15 @@ def _evaluate(env: ReviewEnv, art: Dict[str, Any], kind: str, rep: Dict[str, Any
     rep["decision"] = "fix_then_publish" if kinds_ok else "publish"
     rep["decision_reason"] = ("all gates pass after " + f"{len(rep['fixes'])} fix(es)") if kinds_ok else "all gates pass"
     rep["_plan"] = {"content": new_content, "title": new_title, "fields": fields}
+    sens = [g for g in gates if not g["ok"] and g["name"] in SENSITIVE_GATES] if kind == "bot" else []
+    if sens:   # fixed and fully checked, but NEVER published: the owner approves sensitive topics
+        rep["no_publish"] = True
+        rep["decision"] = "hold"
+        rep["decision_reason"] = (", ".join(g["name"] for g in sens) + ": never-auto topic (" + "; ".join(dict.fromkeys(str(g["detail"])[:100] for g in sens))
+                                  + f"): checked, {len(rep['fixes'])} fix(es) applied, waiting for the owner")[:600]
     if not env.enforce:
         rep["actions"].append({"op": "none", "detail": "report-only: nothing written"})
+        rep["no_publish_ok"] = not rep["fixes"]   # nothing was applied, so a fix list must not be reported as done
         return
     _act(env, art, kind, rep)
 
@@ -1644,7 +1690,8 @@ def _act(env: ReviewEnv, art: Dict[str, Any], kind: str, rep: Dict[str, Any]) ->
         rep["deferred"] = True
         return
     env.refresh_history()
-    if rep["decision"] != "flag_for_author" and published_today(env.hist, env.now) >= int(rv["max_publish_per_day"]):
+    if rep["decision"] != "flag_for_author" and not rep.get("no_publish") \
+            and published_today(env.hist, env.now) >= int(rv["max_publish_per_day"]):
         _hold(rep, f"deferred: daily publish cap {rv['max_publish_per_day']} reached", record=False)
         rep["deferred"] = True
         return
@@ -1674,7 +1721,7 @@ def _act(env: ReviewEnv, art: Dict[str, Any], kind: str, rep: Dict[str, Any]) ->
             _hold(rep, f"post-fix check failed: {bad}")
             return
         after_gates = deterministic_gates(env, cur, kind) + [dates_gate(cur, kind, rep.get("_src_texts", []))[0]]
-        again = [g for g in after_gates if not g["ok"]]
+        again = [g for g in after_gates if not g["ok"] and not (rep.get("no_publish") and g["name"] in SENSITIVE_GATES)]
         rep["gates_after_fix"] = after_gates
         if kind == "bot" and rep.get("_fact_srcs") is not None:
             left = [f for f in facts_check(env, cur, rep["_fact_srcs"]) if f["kind"] != "date"]
@@ -1683,6 +1730,10 @@ def _act(env: ReviewEnv, art: Dict[str, Any], kind: str, rep: Dict[str, Any]) ->
         if again:
             _hold(rep, "gates failed after fix: " + "; ".join(f"{g['name']}: {g['detail']}" for g in again)[:400])
             return
+    if rep.get("no_publish"):
+        rep["no_publish_ok"] = True   # only reached when every fix was applied and the after-fix gates passed
+        rep["actions"].append({"op": "none", "detail": "never-auto topic: checked and fixed, not published (owner approval needed)"})
+        return
     # re-GET right before the PATCH and compare the hash we reviewed
     try:
         last = api.get_article_by_id(art["id"])

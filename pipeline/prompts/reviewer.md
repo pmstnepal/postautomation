@@ -17,7 +17,7 @@ outbreaks), deaths (deaths, obituaries, funerals, fatal accidents), or none. Pic
 The article was written by an AI newsroom bot from numbered sources. Re-check it yourself.
 List EVERY factual sentence of the article body (statements of fact, numbers, names, dates, quotes) in `claims`, in
 order, with the sentence copied VERBATIM from the article text (same characters, no paraphrase, no trimming of
-punctuation). Skip pure transitions and headings. For each give `verdict`:
+punctuation). Skip pure transitions and headings. Neutral attribution ("according to reports", "local media reported", "officials said") is the house style: never mark a sentence unsupported or flag it merely because it names no outlet. For each give `verdict`:
 - supported: a provided source directly states or clearly implies it.
 - supported_other_source: not the source the article implies, but another provided source does (list indexes).
 - unsupported: no provided source states it (invented, extrapolated, or from outside knowledge).

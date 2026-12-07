@@ -353,3 +353,197 @@ def test_publisher_records_tag_drift_between_sent_and_stored(tmp_path, monkeypat
     out = publisher.publish_all(ctx, Api(), env={})
     r = out["results"][0]
     assert r["result"] == "posted" and r["tag_drift"]["missing"] and r["tag_drift"]["api"] == stored
+
+
+# ---- never-auto BOT posts: full check + fixes, never published ---------------------------------------------------------------------
+
+def _cfg0():
+    c = cfgmod.load_config(None, {})
+    c["review"]["min_age_minutes"] = 0
+    return c
+
+
+def test_sensitive_bot_post_gets_model_check_and_fixes_but_is_never_published(offline):
+    tr.seed_pipeline(offline, "quake-p1")
+    art = tr.bot_article("p1", createdAt=tr.ago(3), slug="quake-p1")
+    llm = tr.bot_llm("supported", "supported", "unsupported", "supported", topic="deaths")
+    env, api = tr.make_env(_cfg0(), offline, [art], llm, enforce=True)
+    r = rv.review_article(env, "p1")
+    assert "review_bot_claims" in llm.seen                                    # the independent check ran
+    assert r["decision"] == "hold" and r["bucket"] == "awaiting_owner" and not r.get("published")
+    assert not api.ops("PATCH") and api.arts["p1"]["status"] == "pending"
+    put = api.ops("PUT")[0][2]
+    assert "500 million dollars" not in put["content"]                         # the usual fix was applied
+    assert r["owner_reason"].startswith("Sensitive topic") and "3/4 sentences supported, facts OK" in r["owner_reason"]
+    assert "removed unsupported sentence" in r["owner_reason"]
+    cs = r["check_summary"]
+    assert (cs["supported"], cs["total"]) == (3, 4) and cs["unsupported"] == ["The quake cost 500 million dollars."]
+    assert cs["fixes"] == ["removed unsupported sentence"]
+
+
+def test_sensitive_term_bot_post_is_also_fully_checked(offline):
+    art = tr.bot_article("p2", createdAt=tr.ago(3), slug="quake-p2",
+                         content=tr.BOT_BODY.replace("Rescue teams searched buildings.", "Two people died.") + tr.FOOTER)
+    llm = tr.FakeLLM(review_bot_claims={"claims": [{"sentence": s, "verdict": "supported", "supporting_source_idx": [0], "note": ""}
+                                                   for s in ["A strong Kathmandu quake shook the valley on Monday, officials said.",
+                                                             "Two people died."]], "topic_class": "none", "flags": []},
+                     judge_freshness={})
+    env, api = tr.make_env(_cfg0(), offline, [art], llm, enforce=True)
+    r = rv.review_article(env, "p2")
+    assert "review_bot_claims" in llm.seen and r["decision"] == "hold" and not api.ops("PATCH")
+    assert r["bucket"] == "awaiting_owner" and "2/2 sentences supported" in r["owner_reason"]
+
+
+def test_sensitive_bot_post_with_a_failed_hard_gate_is_not_recommended(offline):
+    art = tr.bot_article("p3", createdAt=tr.ago(3), slug="quake-p3")
+    llm = tr.bot_llm("supported", "contradicted", "supported", "supported", topic="politics")
+    env, api = tr.make_env(_cfg0(), offline, [art], llm, enforce=True)
+    r = rv.review_article(env, "p3")
+    assert r["bucket"] == "not_recommended" and r["owner_reason"].startswith("Sensitive topic (")
+    assert "contradicted" in r["owner_reason"] and not api.ops("PATCH") and not api.ops("PUT")
+    nofoot = tr.bot_article("p4", createdAt=tr.ago(3), slug="quake-p4", content=tr.BOT_BODY.replace("Schools", "Two died. Schools"))
+    env2, api2 = tr.make_env(_cfg0(), offline, [nofoot], tr.bot_llm(*tr.ALL_OK, topic="deaths"), enforce=True)
+    r2 = rv.review_article(env2, "p4")
+    assert r2["bucket"] == "not_recommended" and r2["owner_reason"].startswith("Sensitive topic") and not api2.ops("PATCH")
+
+
+def test_human_never_auto_post_still_short_circuits(offline):
+    h = tr.human_article("h9", createdAt=tr.ago(3), content="<p>Police made an arrest after the crime on Saturday.</p>")
+    llm = tr.FakeLLM()
+    env, api = tr.make_env(_cfg0(), offline, [h], llm, enforce=True)
+    r = rv.review_article(env, "h9")
+    assert r["decision"] == "hold" and "never_auto" in r["decision_reason"] and llm.seen == []   # no model call
+    assert not api.ops("PUT") and not api.ops("PATCH")
+
+
+def test_sensitive_check_respects_the_budget(offline):
+    from pipeline.llm import BudgetExceeded
+    art = tr.bot_article("p5", createdAt=tr.ago(3), slug="quake-p5")
+    env, _ = tr.make_env(_cfg0(), offline, [art], tr.FakeLLM(review_bot_claims=BudgetExceeded("budget")), enforce=True)
+    # the term-free post is sensitive only through the model topic class, so force the term path too
+    art["content"] = art["content"].replace("Rescue teams", "Two died. Rescue teams")
+    env.api.arts["p5"]["content"] = art["content"]
+    with pytest.raises(BudgetExceeded):
+        rv.review_article(env, "p5")
+
+
+def test_awaiting_owner_json_carries_the_check_line(offline):
+    tr.seed_pipeline(offline, "quake-p6")
+    art = tr.bot_article("p6", createdAt=tr.ago(3), slug="quake-p6")
+    env, _ = tr.make_env(_cfg0(), offline, [art], tr.bot_llm("supported", "supported", "supported", "supported", topic="deaths"),
+                         enforce=True)
+    rv.run_review(env, ["p6"], 48, 5, "local", offline / "runs" / "review_x", True)
+    data = json.loads((offline / "runs" / "awaiting_owner.json").read_text())
+    assert data[0]["bucket"] == "awaiting_owner" and data[0]["check"] == "4/4 sentences supported, facts OK"
+    rj = json.loads((offline / "runs" / "review_x" / "review.json").read_text())["articles"][0]
+    assert rj["check_summary"]["total"] == 4 and rj["check_line"] == data[0]["check"]
+
+
+# ---- a failed/unapplied fix must never read as a pass -------------------------------------------------------------------------------
+
+def _sensitive_with_fix(offline, name):
+    tr.seed_pipeline(offline, f"quake-{name}")
+    art = tr.bot_article(name, createdAt=tr.ago(3), slug=f"quake-{name}")
+    llm = tr.bot_llm("supported", "supported", "unsupported", "supported", topic="deaths")
+    return tr.make_env(_cfg0(), offline, [art], llm, enforce=True)
+
+
+def _no_false_pass(r):
+    assert r["bucket"] in ("not_recommended", "awaiting_owner") and r["owner_reason"].startswith("Sensitive topic")
+    assert "facts OK" not in r["owner_reason"] and "fixed:" not in r["owner_reason"] and "Independent check" not in r["owner_reason"]
+
+
+def test_fix_followed_by_failing_gates_is_not_a_pass(offline):
+    env, api = _sensitive_with_fix(offline, "f1")
+    real_put = api.put_article
+
+    def put_and_break(i, body):
+        out = real_put(i, body)
+        api.arts[i]["tags"] = ["only", "two"]                                      # a gate (not an invariant) now fails
+        return out
+    api.put_article = put_and_break
+    r = rv.review_article(env, "f1")
+    assert "gates failed after fix" in r["decision_reason"] and r["bucket"] == "not_recommended" and not api.ops("PATCH")
+    _no_false_pass(r)
+
+
+def test_post_fix_check_failure_is_not_a_pass(offline):
+    env, api = _sensitive_with_fix(offline, "f2")
+    real_put = api.put_article
+
+    def put_and_rename(i, body):
+        out = real_put(i, body)
+        api.arts[i]["title"] = "A completely different headline"
+        return out
+    api.put_article = put_and_rename
+    r = rv.review_article(env, "f2")
+    assert "post-fix check failed" in r["decision_reason"] and not api.ops("PATCH")
+    _no_false_pass(r)
+
+
+def test_article_changed_before_the_fix_is_held_not_a_pass(offline):
+    env, api = _sensitive_with_fix(offline, "f3")
+    api.edit_on_get = 2                                   # a human edits between review and the PUT
+    r = rv.review_article(env, "f3")
+    assert "article changed" in r["decision_reason"] and not api.ops("PUT") and not api.ops("PATCH")
+    assert r["bucket"] == "awaiting_owner" and r["owner_reason"].startswith("Sensitive topic") and "held:" in r["owner_reason"]
+    _no_false_pass(r)
+
+
+def test_a_completed_fix_still_reads_as_a_pass(offline):
+    env, api = _sensitive_with_fix(offline, "f4")
+    r = rv.review_article(env, "f4")
+    assert r["bucket"] == "awaiting_owner" and "Independent check: 3/4 sentences supported, facts OK, fixed:" in r["owner_reason"]
+
+
+# ---- attribution style (owner rule 2026-12-07) ----------------------------------------------------------------------------------------
+
+def test_prompts_carry_the_attribution_rule():
+    from pipeline.llm import load_prompt
+    for name in ("writer", "followup"):
+        t = load_prompt(name)
+        assert "ATTRIBUTION STYLE" in t and "Do NOT name news outlets" in t and "Reports differ on" in t
+        assert "own exclusive/original reporting" in t
+    assert "according to Reuters" not in load_prompt("writer")
+    assert "ATTRIBUTION STYLE" in load_prompt("brief_original") and "no outlet names" in load_prompt("brief_original")
+    assert "neutral attribution" in load_prompt("reviewer").lower() and "NOT required" in load_prompt("verifier")
+
+
+def test_neutral_attribution_passes_verifier_and_gate():
+    from pipeline import publisher, source_gatherer as sg, verifier
+    from tests.test_flow import article
+    from tests.seo_fixture import GOOD_SEO
+    c = cfg()
+    topic = {"topic": "T", "focus_keyword": "k", "category": "nepal-news",
+             "sources": [{"publisher": "Reuters", "url": "https://reuters.com/a", "domain": "reuters.com", "date": None,
+                          "text": "Quake killed 12 people in Kathmandu. Officials said rescue continued."},
+                         {"publisher": "BBC", "url": "https://bbc.com/b", "domain": "bbc.com", "date": None, "text": "Kathmandu quake."}]}
+    draft = {"title": "Kathmandu quake kills 12", "html": "<p>Kathmandu quake news: according to reports, the quake killed 12 people "
+             "in Kathmandu, and officials said rescue continued.</p>", "claims": [{"text": "Quake killed 12 people in Kathmandu", "source_idx": 0}],
+             "problems": [], "seo": {}}
+
+    class L:
+        def call_tool(self, *a, **k):
+            return {"claims": [{"index": 0, "verdict": "supported", "supporting_source_idx": [0], "note": "ok"}],
+                    "scores": {k_: 90 for k_ in verifier.LENSES}, "flags": [], "new_fact_checks": [], "repeated_fraction": None}
+    v = verifier.verify_article(L(), c, topic, draft)
+    assert v["claims_verified"] is True and not v["fact_findings"]
+    art = article()
+    art["topic"]["sources"][0]["text"] = topic["sources"][0]["text"]
+    art["draft"]["html"] = draft["html"]
+    art["draft"]["excerpt"] = "Kathmandu quake"
+    payload = publisher.build_payload(c, art, {}, "pending")
+    assert publisher.gate_check(c, art, {"T": {"verdict": "NEW"}}, payload, sg.build_allowlist(c), {}) is None
+
+
+def test_reviewer_keeps_a_sentence_with_neutral_attribution(offline):
+    body = ("<p>A strong Kathmandu quake shook the valley on Monday, according to reports.</p>"
+            "<p>Rescue teams searched buildings, officials said. Schools will reopen Friday.</p>")
+    art = tr.bot_article("n1", createdAt=tr.ago(3), slug="neutral-n1", content=body + tr.FOOTER)
+    sents = ["A strong Kathmandu quake shook the valley on Monday, according to reports.",
+             "Rescue teams searched buildings, officials said.", "Schools will reopen Friday."]
+    llm = tr.FakeLLM(review_bot_claims={"claims": [{"sentence": s, "verdict": "supported", "supporting_source_idx": [0], "note": ""}
+                                                   for s in sents], "topic_class": "none", "flags": []}, judge_freshness={})
+    env, api = tr.make_env(_cfg0(), offline, [art], llm, enforce=True)
+    r = rv.review_article(env, "n1")
+    assert r["decision"] == "publish" and r["bucket"] == "published" and not r["fixes"] and not api.ops("PUT")

@@ -19,3 +19,13 @@ DATES (Bikram Sambat / BS calendar; strict, checked by code)
 CORE FACTS (strict, checked by code)
 - Names, places, numbers, quotes and times must come from the FACTS TABLE / sources exactly as written there; copy
   spellings and numbers exactly, quotes verbatim; never convert times or dates yourself (use only the converter's wording).
+
+ATTRIBUTION STYLE (owner rule 2026-12-07; the footer sources line is the outlet credit)
+- Do NOT name news outlets in the body ("according to ABC News", "The Himalayan Times said"). Use neutral attribution:
+  "according to reports", "local media reported", "reports said".
+- Prefer the primary actor when the source text names one: "officials said", "<Title> <Name> said", "the IOM said",
+  "police said". Quotes stay verbatim and attributed to the person.
+- Conflicting sources: "Reports differ on <fact>: one said X, another said Y" (no outlet names).
+- Exception: a single outlet's own exclusive/original reporting (its interview, investigation, documents or poll) keeps
+  the outlet name ("<Outlet> reported ...").
+- Claims still map to source_idx in `claims`; the body does not need to show which source.

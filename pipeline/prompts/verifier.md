@@ -17,7 +17,7 @@ claim. List anything stated in the body but missing from the claims as a flag st
 
 Also score the whole article 0-100 on five lenses:
 - accuracy: claims match sources; no invented facts
-- attribution: sources named in prose, no unattributed contested statements
+- attribution: contested statements are attributed to the actor or neutrally ("according to reports"); naming a news outlet in prose is NOT required and its absence is not a defect
 - neutrality: balanced, no loaded language or speculation
 - clarity: structure, readability, headline matches body
 - audience_fit: relevant and useful to the stated audience and focus

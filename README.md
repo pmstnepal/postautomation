@@ -23,6 +23,10 @@ is legacy-scraper selectors only.
 
 Design and status: `docs/plan-automation.md`.
 
+### Writing style: attribution (owner rule 2026-12-07)
+
+Bot body text does not name news outlets ("according to ABC News"). It attributes to the primary actor when the source names one ("officials said", "<Title> <Name> said", "the IOM said", quotes verbatim), otherwise neutrally ("according to reports", "local media reported"); conflicts read "Reports differ on <fact>: one said X, another said Y". Exception: one outlet's own exclusive/original reporting (interview, investigation, documents, poll) keeps its name. The footer `Sources:` line is the credit and is unchanged; claims still map to `source_idx` internally, and no gate/verifier/reviewer check requires an outlet name in the body. "My story" posts say "PMST US-Nepal" only for first-hand reporting. Human posts are never edited.
+
 ### Why nothing posted - triage
 
 Start with `runs/<run_id>/summary.json`:
@@ -183,6 +187,7 @@ After a LIVE `pipeline.run` that posted at least one article, `run.py` immediate
 
 Bot posts end in one of three buckets (`bucket` + `owner_reason` per article in `runs/review_<id>/review.json`; nothing is deleted or rejected):
 - `published` - all checks passed (including fix_then_publish).
+- A BOT post on a never-auto topic (terms or topic class) is NOT short-circuited any more (owner decision 2026-12-07): it gets the full deterministic gates, core facts, dates, the independent Haiku sentence check (one extra Haiku call, inside `token_budget_usd_per_run`) and the usual fixes (agreed unsupported sentences, AD date span, SEO fields, footer) with the normal PUT + re-GET + hash rules - but it is NEVER published. If everything passes it is `awaiting_owner` with "Sensitive topic (...) - needs your approval. Independent check: 3/4 sentences supported, facts OK, fixed: ..." (also `check_summary` in review.json and `check` in awaiting_owner.json); if a hard gate fails it is `not_recommended` with the sensitive reason first. Human never-auto posts still short-circuit to hold.
 - `awaiting_owner` - doubt but worth publishing: never-auto topic class/terms (deaths, politics, crime, health...), partial corroboration (a few unsupported sentences while sources still meet `min_sources`), daily cap / deferral, a technical stop. Stays pending with a one-line reason and what to check.
 - `not_recommended` - failed a hard gate (unsourced core facts, wrong dates, footer/source rule, freshness duplicate, contradicted claims, SEO that cannot be fixed). Stays pending; edit or delete it on the site.
 Human posts keep publish / flag_for_author / hold (`flagged_for_author`, `hold`; a hold for a never-auto topic is `awaiting_owner`).
