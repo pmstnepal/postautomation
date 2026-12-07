@@ -4,7 +4,7 @@ from pathlib import Path
 from pipeline import config as cfgmod, publisher, verifier
 from pipeline.common import RunContext
 
-SRC = [{"url": "https://www.kathmandupost.com/a", "domain": "kathmandupost.com", "publisher": "The Kathmandu Post", "text": "t 10 men 20 women 30 kids"},
+SRC = [{"url": "https://www.kathmandupost.com/a", "domain": "kathmandupost.com", "publisher": "The Kathmandu Post", "text": "t 10 men 20 women"},
        {"url": "https://www.bbc.com/b", "domain": "bbc.com", "publisher": "BBC", "text": "t"}]
 
 
@@ -62,7 +62,7 @@ def test_numeric_threshold_and_minor_flags():
     assert any("citation mismatch" in f for f in v["flags"])
     draft["html"] = "<p>Fact one. 10 men, 20 women.</p>"
     v = verifier.verify_article(_llm([c(0, "supported_other_source", (1,))]), cfg, _topic(), draft)
-    assert v["claims_verified"] is True and v["quality_score"] < 90   # penalty only
+    assert v["claims_verified"] is True      # numbers that ARE in the source are not "unclaimed" defects (checked directly against it)
     v = verifier.verify_article(_llm([c(0, "contradicted")]), cfg, _topic(), draft)
     assert v["claims_verified"] is False and v["failing_claims"]
 

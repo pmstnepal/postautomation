@@ -186,6 +186,7 @@ def write_summary(ctx, llm, exit_code: int, target: Optional[str] = None, flow_r
     doc["fetch_retries"] = gather.get("fetch_retries")
     doc["source_policy_applied"] = {t["topic"]: t.get("source_policy_applied") for t in gather.get("topics", [])
                                     if t.get("source_policy_applied")}
+    doc["replacements"] = write.get("replacements", [])
     doc["discovery"] = scout.get("discovery")
     doc["google_news"] = {"scout": scout.get("google_news"), "gather": gather.get("google_news")}
     doc["discovered_via"] = {t["topic"]: t.get("discovered_via") for t in scout.get("topics", []) if t.get("discovered_via")}

@@ -393,6 +393,8 @@ def uploadable_articles(ctx) -> List[Dict[str, Any]]:
     for a in ctx.read("write")["articles"]:
         if a["draft"].get("problems"):
             continue
+        if a.get("verification") is not None and not a["verification"].get("claims_verified"):
+            continue   # the publish gate will refuse it: no image upload
         if external_id(a["topic"]["sources"][0]["url"]) in state:
             continue
         if len(out) >= limit:

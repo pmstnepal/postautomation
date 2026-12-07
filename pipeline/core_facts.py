@@ -550,7 +550,9 @@ def check_fields(fields: Dict[str, Any], c: Corpus, include_dates: bool = True) 
                     add("quote", "translated", where, q, None, f"quote in {where} is translated from a Nepali source: {q[:80]!r}")
                 else:
                     add("quote", "refuse", where, q, None, f"quote in {where} is not verbatim in the sources: {q[:80]!r}")
-        for n in f["names"]:
+        for n in ([] if where in HEADLINE_FIELDS else f["names"]):
+            # headlines/SEO titles are Title Case ("Films Pulled From Theaters Amid Show Disputes" parses as a name): their
+            # numbers, dates, places and quotes are checked, but names only where they appear in the body
             verdict, exp = match_name(n, c)
             if verdict != "exact" and where in HEADLINE_FIELDS and all(_has(c.norm, w) for w in normalize(n).split()):
                 verdict, exp = "exact", None   # Title Case headlines: capitalised words that all occur in the sources

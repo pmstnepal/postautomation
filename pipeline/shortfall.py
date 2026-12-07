@@ -79,6 +79,10 @@ def build(requested: Optional[Dict[str, Any]], scout: Dict[str, Any], gather: Di
         for s in fresh.get("skipped", []):
             if cat_of.get(s.get("topic")) == c:
                 add(s["topic"], "freshness", f"already covered ({s.get('prior_slug') or 'earlier article'}): {s.get('reason', '')}")
+        for r in write.get("replacements", []):
+            if r.get("category") == c:
+                add(None, "write", f"replacement draft after a failed verification ({', '.join(r.get('replaced') or [])[:80]}): "
+                    f"{r.get('topic') or 'no candidate'} -> {r.get('result', '')}; extra cost ${r.get('cost_usd', 0):.4f}")
         for r in write.get("refused", []):
             if cat_of.get(r.get("topic")) == c:
                 add(r["topic"], "write", r.get("reason", "refused"))
