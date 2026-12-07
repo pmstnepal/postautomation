@@ -74,6 +74,18 @@ min_sources: 2
 max_sources_per_topic: 3
 source_token_cap: 1500       # approx tokens per source (chars/4)
 max_articles_per_run: 3
+# transient fetch errors (connection reset/TLS/timeout/HTTP 429/5xx) are retried; other 4xx never
+fetch_max_retries: 2
+fetch_retry_backoff_s: [1, 3]
+# URL paths that are not text articles (skipped before fetching; the publisher's own article is tried instead)
+non_article_path_patterns: ['/(video|videos|gallery|galleries|photo-gallery|photos|slideshow|live|live-updates|live-blog|podcast|podcasts|hub|interactive)(/|$)']
+# when a topic has >= 1 but < min_sources usable sources: ONE extra Google News search (allowlisted site: operators) before dropping it
+source_topup: true
+# scout: minimum category-fit confidence (0-1); a topic below it is excluded from that category instead of forced in
+scout_min_category_fit: 0.6
+# after a LIVE run that posted articles, review exactly those posts at once (all checks pass -> published; doubt -> awaiting_owner;
+# failed a hard gate -> not_recommended). --no-review switches it off for one run; dry runs never chain.
+auto_review_after_post: true
 category_counts: null          # set by --counts / --categories+--per-category: {category: posts wanted}; scout/gather/publish cap each category
 per_category: null             # set by --per-category: the scout/gatherer aim for N topics per selected category
 max_candidates: 50

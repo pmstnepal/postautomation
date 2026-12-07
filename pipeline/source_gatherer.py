@@ -52,7 +52,50 @@ def assert_safe_url(url: str) -> None:
             raise UnsafeURL(f"address {ip} for {host} is not public")
 
 
+FETCH_CFG: Dict[str, Any] = {"retries": 2, "backoff": (1.0, 3.0)}
+FETCH_RETRIES: Dict[str, Any] = {"retries": 0, "recovered": 0, "gave_up": []}
+
+
+def configure_fetch(cfg: Dict[str, Any]) -> None:
+    FETCH_CFG["retries"] = min(3, max(0, int(cfg.get("fetch_max_retries", 2))))
+    FETCH_CFG["backoff"] = tuple(min(10.0, max(0.0, float(x))) for x in (cfg.get("fetch_retry_backoff_s") or (1, 3))) or (1.0,)
+    FETCH_RETRIES.update(retries=0, recovered=0, gave_up=[])
+
+
+def retryable(e: BaseException) -> bool:
+    """Transient: connection reset / TLS / timeout / truncated body / HTTP 429 and 5xx. Never other 4xx, never UnsafeURL."""
+    if isinstance(e, UnsafeURL):
+        return False
+    if isinstance(e, requests.HTTPError):
+        code = getattr(e.response, "status_code", 0) or 0
+        return code == 429 or 500 <= code < 600
+    return isinstance(e, (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError))
+
+
 def fetch_html(url: str, timeout: int = 15, max_redirects: int = 5) -> Tuple[str, str]:
+    """SSRF-guarded GET with up to FETCH_CFG['retries'] retries (backoff 1 s, 3 s) on transient errors. Every attempt goes
+    through the full guarded fetch (each redirect hop re-checked). Retries are counted in FETCH_RETRIES."""
+    tries = 0
+    while True:
+        try:
+            out = _fetch_html_once(url, timeout, max_redirects)
+            if tries:
+                FETCH_RETRIES["recovered"] += 1
+            return out
+        except Exception as e:
+            if not retryable(e) or tries >= int(FETCH_CFG["retries"]):
+                if tries:
+                    FETCH_RETRIES["gave_up"].append({"host": host_of(url), "tries": tries + 1, "error": type(e).__name__})
+                raise
+            back = FETCH_CFG["backoff"]
+            delay = back[min(tries, len(back) - 1)]
+            tries += 1
+            FETCH_RETRIES["retries"] += 1
+            log.info("transient fetch error for %s (%s); retry %d in %.0fs", host_of(url), type(e).__name__, tries, delay)
+            time.sleep(delay)
+
+
+def _fetch_html_once(url: str, timeout: int = 15, max_redirects: int = 5) -> Tuple[str, str]:
     """GET with manual redirect handling so each hop is SSRF-checked. Returns (final_url, text)."""
     cur = url
     for _ in range(max_redirects + 1):
@@ -314,7 +357,22 @@ class PublisherIndex:
 
 def new_resolve_stats() -> Dict[str, int]:
     return {"considered": 0, "rejected_not_allowlisted": 0, "resolved_direct": 0, "resolved_decoder": 0,
-            "resolved_publisher_feed": 0, "resolve_failed": 0}
+            "resolved_publisher_feed": 0, "resolve_failed": 0, "skipped_non_article": 0, "topup_attempts": 0,
+            "topup_successes": 0}
+
+
+def non_article_patterns(cfg: Dict[str, Any]) -> list:
+    return [re.compile(p, re.I) for p in (cfg.get("non_article_path_patterns") or [])]
+
+
+def non_article_kind(url: str, pats: list) -> Optional[str]:
+    """Matched page type ('video', 'gallery', ...) when the URL path is not a text article, else None."""
+    path = urlparse(url).path
+    for p in pats:
+        m = p.search(path)
+        if m:
+            return (m.group(1) if m.groups() and m.group(1) else m.group(0)).strip("/") or "non-article"
+    return None
 
 
 def source_domain_label(source: Any) -> str:
@@ -327,7 +385,7 @@ def source_domain_label(source: Any) -> str:
 
 def resolve_entry(entry: Dict[str, Any], allow: Dict[str, int], max_tier: int, stats: Dict[str, int],
                   publisher_index: Optional[PublisherIndex] = None, decode=None,
-                  rejected: Optional[Counter] = None, seen: Optional[list] = None
+                  rejected: Optional[Counter] = None, seen: Optional[list] = None, non_article: Optional[list] = None
                   ) -> Optional[Tuple[int, str, Optional[str]]]:
     """RSS entry -> (tier, real_url, publisher_name) or None. Cheap allowlist reject BEFORE any network call."""
     stats["considered"] += 1
@@ -338,10 +396,10 @@ def resolve_entry(entry: Dict[str, Any], allow: Dict[str, int], max_tier: int, s
     dom, had_info = domain_from_source(src, allow)
     label = source_domain_label(src)
 
-    def note(result: str, tier: Any = None) -> None:
+    def note(result: str, tier: Any = None, **extra) -> None:
         if seen is not None:
             seen.append({"domain": label, "title": (entry.get("title") or "")[:120],
-                         "tier": tier if tier is not None else "not_allowlisted", "result": result})
+                         "tier": tier if tier is not None else "not_allowlisted", "result": result, **extra})
 
     if had_info and (dom is None or tier_for(dom, allow, max_tier) is None):
         stats["rejected_not_allowlisted"] += 1
@@ -366,6 +424,17 @@ def resolve_entry(entry: Dict[str, Any], allow: Dict[str, int], max_tier: int, s
             rejected[registrable_domain(real)] += 1
         note("rejected_not_allowlisted")
         return None
+    page = non_article_kind(real, non_article) if non_article else None
+    if page:   # a video/gallery/live/podcast/hub page has no article text: try the publisher's own article instead
+        stats["skipped_non_article"] += 1
+        alt = (publisher_index or PublisherIndex()).lookup(registrable_domain(real),
+                                                           strip_publisher_suffix(entry.get("title", ""), src_title))
+        if alt and not non_article_kind(alt, non_article) and tier_for(alt, allow, max_tier) is not None:
+            real, kind = alt, "resolved_publisher_feed"
+            tier = tier_for(real, allow, max_tier)
+        else:
+            note("skipped_non_article", tier, page=page, domain_real=registrable_domain(real))
+            return None
     stats[kind] += 1
     note(kind, tier)
     return tier, real, src_title
@@ -392,62 +461,123 @@ def extract_source(url: str, html: str, token_cap: int) -> Optional[Dict[str, An
     }
 
 
+def short_error(ex: BaseException) -> str:
+    if isinstance(ex, requests.HTTPError):
+        return f"HTTP {getattr(ex.response, 'status_code', '?')}"
+    if isinstance(ex, requests.Timeout):
+        return "timed out"
+    if isinstance(ex, requests.ConnectionError):
+        return "connection failed"
+    if isinstance(ex, UnsafeURL):
+        return "blocked by the safety guard"
+    return type(ex).__name__
+
+
+def topup_query(topic: Dict[str, Any], allow: Dict[str, int], max_domains: int = 12) -> str:
+    """Headline restricted to allowlisted domains with site: operators (best tier first)."""
+    doms = [d for d, _t in sorted(allow.items(), key=lambda kv: (kv[1], kv[0])) if not d.startswith("*.")][:max_domains]
+    return f"{str(topic.get('topic') or topic.get('search_query'))} ({' OR '.join('site:' + d for d in doms)})"
+
+
 def gather_topic(topic: Dict[str, Any], cfg: Dict[str, Any], allow: Dict[str, int],
                  fetch=fetch_html, news_search=None, stats: Optional[Dict[str, int]] = None,
                  publisher_index: Optional[PublisherIndex] = None, decode=None,
                  rejected: Optional[Counter] = None, seen: Optional[list] = None,
-                 seed: Optional[List[Dict[str, Any]]] = None) -> Optional[Dict[str, Any]]:
-    """Return topic with `sources` (>= min_sources independent domains) or None."""
+                 seed: Optional[List[Dict[str, Any]]] = None, diag: Optional[Dict[str, Any]] = None
+                 ) -> Optional[Dict[str, Any]]:
+    """Return topic with `sources` (>= min_sources independent domains) or None. `diag` (optional) receives plain facts
+    about why a topic fell short (usable domains, non-article pages, fetch failures, top-up)."""
     editions = list(cfg.get("google_news_editions") or ["US:en"])
     if news_search is None:
         news_search = lambda q, h: search_editions(q, h, editions)  # noqa: E731
     stats = stats if stats is not None else new_resolve_stats()
-    entries = news_search(topic["search_query"], int(cfg["recency_hours"]))
-    cands = []
-    for e in entries:
-        r = resolve_entry(e, allow, int(cfg["max_trust_tier"]), stats, publisher_index, decode, rejected, seen)
-        if r:
-            cands.append(r)
-    cands.sort(key=lambda c: c[0])
+    diag = diag if diag is not None else {}
+    diag.update(fetch_failures=[], non_article=[], topup={"attempted": False, "added": 0}, usable=[])
+    pats = non_article_patterns(cfg)
+    max_tier = int(cfg["max_trust_tier"])
+    seen = seen if seen is not None else []
+    start = len(seen)
 
+    def resolve(entries):
+        out = []
+        for e in entries:
+            r = resolve_entry(e, allow, max_tier, stats, publisher_index, decode, rejected, seen, pats)
+            if r:
+                out.append(r)
+        out.sort(key=lambda c: c[0])
+        return out
+
+    cands = resolve(news_search(topic["search_query"], int(cfg["recency_hours"])))
     max_groups = int(cfg["max_sources_per_topic"])
-    max_fetch = max_groups * 3   # wire copies are fetched too, so allow a few extra fetches
     fetched = list(seed or [])   # brief links (already fetched, allowlisted) count like any other source
     domains = {registrable_domain(x["url"]) for x in fetched}
     groups = syndication.group_sources(fetched) if fetched else []
-    for tier, url, pub in cands:
-        dom = registrable_domain(url)
-        if dom in domains:
-            continue
-        try:
-            final, html = fetch(url)
-            if tier_for(final, allow, int(cfg["max_trust_tier"])) is None:
+
+    def collect(cands, limit):
+        nonlocal groups
+        for tier, url, pub in cands:
+            dom = registrable_domain(url)
+            if dom in domains:
                 continue
-            s = extract_source(final, html, int(cfg["source_token_cap"]))
+            try:
+                final, html = fetch(url)
+                if tier_for(final, allow, max_tier) is None:
+                    continue
+                s = extract_source(final, html, int(cfg["source_token_cap"]))
+            except Exception as ex:
+                log.info("skip %s: %s", redact_url(url), ex)
+                tries = next((g["tries"] for g in FETCH_RETRIES["gave_up"] if g["host"] == host_of(url)), 1)
+                diag["fetch_failures"].append({"domain": dom, "error": short_error(ex), "tries": tries})
+                continue
+            if not s:
+                diag["fetch_failures"].append({"domain": dom, "error": "no readable article text", "tries": 1})
+                continue
+            s["tier"] = tier
+            s["publisher"] = s.get("publisher") or pub or dom
+            fetched.append(s)
+            domains.add(dom)
+            groups = syndication.group_sources(fetched)
+            if len(groups) >= max_groups or len(fetched) >= limit:
+                break
+
+    def independent():
+        # independence = distinct syndication groups AND distinct registrable domains
+        sources, kept_domains = [], set()
+        for g in groups:
+            k = dict(g["kept"])
+            if k["domain"] in kept_domains:
+                continue
+            kept_domains.add(k["domain"])
+            if g["wire"] and k["domain"] not in syndication.WIRE_DOMAINS.values() and len(g["members"]) > 1:
+                k["via"] = g["wire"]
+            sources.append(k)
+        return sources[:max_groups]
+
+    max_fetch = max_groups * 3   # wire copies are fetched too, so allow a few extra fetches
+    collect(cands, max_fetch)
+    sources = independent()
+    need = int(cfg["min_sources"])
+    if cfg.get("source_topup", True) and 1 <= len(sources) < need:
+        # ONE extra search for the headline restricted to allowlisted domains (US + NP editions, same decoder budget)
+        stats["topup_attempts"] += 1
+        diag["topup"]["attempted"] = True
+        try:
+            extra = resolve(news_search(topup_query(topic, allow), int(cfg["recency_hours"])))
         except Exception as ex:
-            log.info("skip %s: %s", redact_url(url), ex)
-            continue
-        if not s:
-            continue
-        s["tier"] = tier
-        s["publisher"] = s.get("publisher") or pub or dom
-        fetched.append(s)
-        domains.add(dom)
-        groups = syndication.group_sources(fetched)
-        if len(groups) >= max_groups or len(fetched) >= max_fetch:
-            break
-    # independence = distinct syndication groups AND distinct registrable domains
-    sources, kept_domains = [], set()
-    for g in groups:
-        k = dict(g["kept"])
-        if k["domain"] in kept_domains:
-            continue
-        kept_domains.add(k["domain"])
-        if g["wire"] and k["domain"] not in syndication.WIRE_DOMAINS.values() and len(g["members"]) > 1:
-            k["via"] = g["wire"]
-        sources.append(k)
-    sources = sources[:max_groups]
-    if len(sources) < int(cfg["min_sources"]):
+            log.info("source top-up search failed: %s", redact_url(str(ex)))
+            extra = []
+        before = len(sources)
+        collect(extra, max_fetch + max_groups)
+        sources = independent()
+        diag["topup"]["added"] = max(0, len(sources) - before)
+        if len(sources) > before:
+            stats["topup_successes"] += 1
+    mine = seen[start:]
+    diag["usable"] = [x["domain"] for x in sources]
+    diag["non_article"] = [{"domain": n.get("domain_real") or n["domain"], "page": n.get("page")}
+                           for n in mine if n.get("result") == "skipped_non_article"]
+    diag["not_allowlisted"] = sum(1 for n in mine if n.get("result") == "rejected_not_allowlisted")
+    if len(sources) < need:
         return None
     return dict(topic, sources=sources, syndication_groups=syndication.describe(groups),
                 independent_groups=len(sources), fetched_sources=len(fetched))
@@ -531,32 +661,35 @@ def run(ctx) -> Dict[str, Any]:
     rejected: Counter = Counter()
     candidate_sources: Dict[str, list] = {}
     reset_decoder()
+    configure_fetch(cfg)
     limits = category_limits(cfg)
     n_cat: Counter = Counter()
     for t in ctx.read("scout")["topics"]:
         if limits and n_cat[t.get("category")] >= limits.get(t.get("category"), 0):
             continue
         seen: list = []
+        diag: Dict[str, Any] = {}
         candidate_sources[t.get("topic", "")] = seen
         try:
             if t.get("brief"):
                 g = gather_brief_topic(ctx, t, cfg, allow, stats, pindex, rejected, seen)
             else:
-                g = gather_topic(t, cfg, allow, stats=stats, publisher_index=pindex, rejected=rejected, seen=seen)
+                g = gather_topic(t, cfg, allow, stats=stats, publisher_index=pindex, rejected=rejected, seen=seen, diag=diag)
         except Exception as e:  # e.g. Google News RSS unreachable: record and move on
             msg = f"{type(e).__name__}: {redact_url(str(e))}"
             log.warning("gather failed for %r: %s", t.get("topic"), msg)
             errors.append({"topic": t.get("topic"), "error": msg})
             dropped.append({"topic": t["topic"], "reason": f"gather error: {msg}"})
             continue
-        (kept if g else dropped).append(g or {"topic": t["topic"], "reason": "fewer than min_sources independent allowlisted sources"})
+        (kept if g else dropped).append(g or {"topic": t["topic"], "category": t.get("category"),
+                                              "reason": "fewer than min_sources independent allowlisted sources", "detail": diag})
         if g:
             n_cat[t.get("category")] += 1
         if len(kept) >= int(cfg["max_articles_per_run"]):
             break
     log.info("link resolution: %s", stats)
     out = {"topics": kept, "dropped": dropped, "resolve_stats": stats, "fetch_errors": errors,
-           "rejected_domains": dict(rejected.most_common(30)),
+           "rejected_domains": dict(rejected.most_common(30)), "fetch_retries": dict(FETCH_RETRIES),
            "candidate_sources": candidate_sources, "decoder": DECODER.report(),
            "syndication_groups": {t["topic"]: t.get("syndication_groups", []) for t in kept},
            "syndication": {"topics": len(kept),

@@ -32,7 +32,7 @@ from urllib.parse import urlparse
 import requests
 from bs4 import BeautifulSoup
 
-from api_integration.pmst_api import ArticleApiError, ContentChangedError
+from api_integration.pmst_api import ArticleApiError, ArticleNotFound, ContentChangedError
 from . import config as cfgmod
 from . import brief as briefmod
 from . import core_facts, freshness, nepali_dates, publisher, source_gatherer, syndication
@@ -1178,10 +1178,197 @@ def record_review(env: ReviewEnv, aid: str, rep: Dict[str, Any]) -> None:
     env.hist["reviewed"][str(aid)] = e
 
 
+# ---- owner buckets (owner rule 2026-12-07: all checks pass -> no approval loop; doubt but worth publishing -> keep it) ----
+
+SENSITIVE_GATES = {"never_auto_keywords", "never_auto_topic"}
+HARD_GATES = {"copying", "image_credit", "dates", "facts", "freshness", "sources", "sources_footer", "original_footer", "original_images", "brief_record",
+              "category", "banned_terms", "flag_marker", "footer_format"}
+NEXT_STEP_NOT_RECOMMENDED = "edit it on the site, or delete it"
+
+
+def _gate_line(g: Dict[str, Any]) -> str:
+    return f"{g['name']}: {str(g['detail'])[:160]}"
+
+
+def bucket_for(env: ReviewEnv, rep: Dict[str, Any]) -> Tuple[Optional[str], str]:
+    """-> (bucket, owner_reason). A never-auto (sensitive) topic ALWAYS leads the reason, whatever else is wrong too."""
+    bucket, reason = _bucket_core(env, rep)
+    sens = [g for g in (rep.get("gates") or []) if not g["ok"] and g["name"] in SENSITIVE_GATES]
+    if sens and bucket in OWNER_BUCKETS + ("hold",) and not reason.startswith("Sensitive topic"):
+        detail = "; ".join(dict.fromkeys(str(g["detail"])[:120] for g in sens))
+        reason = f"Sensitive topic ({detail}) - needs your approval; also: {reason}"
+    return bucket, reason
+
+
+def _bucket_core(env: ReviewEnv, rep: Dict[str, Any]) -> Tuple[Optional[str], str]:
+    """-> (bucket, owner_reason). Bot posts: published | awaiting_owner | not_recommended. Human posts keep their own
+    outcomes (published | flagged_for_author | awaiting_owner for a sensitive-topic hold | hold). Nothing is deleted."""
+    dec, kind = rep.get("decision"), rep.get("author_type", "bot")
+    if dec == "skip":
+        return None, ""
+    gates = rep.get("gates") or []
+    bad = [g for g in gates if not g["ok"]]
+    names = {g["name"] for g in bad}
+    if rep.get("published"):
+        return "published", "all checks passed" + (" after fixes" if rep.get("fixes") else "")
+    if dec == "flag_for_author":
+        return "flagged_for_author", str(rep.get("decision_reason", ""))[:300]
+    why = str(rep.get("decision_reason", ""))[:300]
+    recorded = bool(rep.get("record") or rep.get("write_attempted")) and not rep.get("deferred")   # review_history: once-only
+    if rep.get("deferred"):   # unrecorded: the next review run really will retry it
+        return "awaiting_owner", f"review deferred: {why}. It will be retried by the next review run; you can also approve it on the site."
+    if dec in ("publish", "fix_then_publish"):
+        return "awaiting_owner", f"held: {why}. Check: review it on the site (it will not be re-reviewed automatically)."
+    sens_gates = [g for g in bad if g["name"] in SENSITIVE_GATES]
+    sensitive_only = bool(names) and names <= SENSITIVE_GATES
+    sens_text = "; ".join(dict.fromkeys(str(g["detail"])[:140] for g in sens_gates)) or why
+    if kind == "human":
+        return ("awaiting_owner", f"Sensitive topic ({sens_text}) - needs your approval. Check: the facts and wording.") \
+            if sensitive_only else ("hold", why)
+    if sensitive_only:
+        return "awaiting_owner", f"Sensitive topic ({sens_text}) - needs your approval. Check: the facts and wording before approving."
+    claims = [c for c in (rep.get("model") or {}).get("claims", [])]
+    contradicted = [c for c in claims if c.get("verdict") == "contradicted"]
+    hard = [g for g in bad if g["name"] in HARD_GATES]
+    if hard or contradicted:
+        first = _gate_line(hard[0]) if hard else f"claims: contradicted: {contradicted[0]['sentence'][:100]!r}"
+        return "not_recommended", f"failed {first}. Next: {NEXT_STEP_NOT_RECOMMENDED}."
+    after = [g for g in (rep.get("gates_after_fix") or []) if not g["ok"]]
+    if after:
+        return "not_recommended", f"failed after the fix: {_gate_line(after[0])}. Next: {NEXT_STEP_NOT_RECOMMENDED}."
+    if any(g["name"] == "seo" for g in bad):
+        return "not_recommended", f"search fields do not meet the contract and no safe fix was found. Next: {NEXT_STEP_NOT_RECOMMENDED}."
+    unsup = [c for c in claims if c.get("verdict") == "unsupported"]
+    srcs_ok = any(g["name"] in ("sources", "brief_record") and g["ok"] for g in gates)
+    if unsup and srcs_ok and len(unsup) <= max(1, len(claims) // 3):
+        return "awaiting_owner", (f"{len(unsup)} sentence(s) could not be confirmed from the sources, the rest is sourced "
+                                  f"(e.g. {unsup[0]['sentence'][:90]!r}). Check: those sentences, remove or keep them.")
+    if unsup:
+        return "not_recommended", f"{len(unsup)} of {len(claims)} sentences are not supported by the sources. Next: {NEXT_STEP_NOT_RECOMMENDED}."
+    if recorded:
+        return "awaiting_owner", f"held: the review stopped without a verdict ({why}). Check: review it on the site (it will not be re-reviewed automatically)."
+    return "awaiting_owner", f"the review stopped without a verdict ({why}). It will be retried by the next review run."
+
+
+AWAITING_FILE = "awaiting_owner.json"
+OWNER_BUCKETS = ("awaiting_owner", "not_recommended")
+
+
+def update_awaiting_owner(env: ReviewEnv, reps: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Rolling runs/awaiting_owner.json (the dashboard reads it): this run's awaiting_owner/not_recommended articles are
+    added/updated; an article reviewed now with another outcome is removed; every older entry is re-checked through the
+    API and dropped when it is no longer pending (published, deleted or unreadable-as-missing)."""
+    path = env.root / "runs" / AWAITING_FILE
+    try:
+        cur = json.loads(path.read_text(encoding="utf-8"))
+        cur = cur if isinstance(cur, list) else []
+    except (OSError, ValueError):
+        cur = []
+    now_ids = {str(r.get("id")): r for r in reps if r.get("bucket")}
+    keep = []
+    for e in cur:
+        eid = str(e.get("id"))
+        if eid in now_ids:
+            continue   # re-written below if still in an owner bucket
+        try:
+            art = env.api.get_article_by_id(eid)
+            if str(art.get("status")) != "pending":
+                continue
+        except ArticleNotFound:
+            continue
+        except Exception:   # cannot tell: keep it rather than lose an owner item
+            pass
+        keep.append(e)
+    for aid, r in now_ids.items():
+        if r["bucket"] in OWNER_BUCKETS:
+            keep.append({"id": aid, "title": r.get("title"), "slug": r.get("slug"), "created": r.get("created_at"),
+                         "bucket": r["bucket"], "reason": r.get("owner_reason"), "review_run_id": env.run_id,
+                         "at": env.now.isoformat()})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(keep, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
+    os.replace(tmp, path)
+    return keep
+
+
+def _reconcile_chain(out: Dict[str, Any], ids: List[str], api, run_dir: Path) -> None:
+    """After a failed chain: report what really happened. review.json (if it was written) first, then the article status
+    straight from the API for every id not covered (published = it is live, whatever the failed run recorded)."""
+    covered = set()
+    try:
+        doc = json.loads((run_dir / "review.json").read_text(encoding="utf-8"))
+        for a in doc.get("articles", []):
+            b = a.get("bucket")
+            covered.add(str(a.get("id")))
+            if b == "published":
+                out["published"].append(a.get("slug"))
+            elif b in OWNER_BUCKETS:
+                out[b].append({"slug": a.get("slug"), "reason": a.get("owner_reason")})
+    except (OSError, ValueError):
+        pass
+    if api is None:
+        return
+    for i in ids:
+        if str(i) in covered:
+            continue
+        try:
+            art = api.get_article_by_id(i)
+        except Exception:
+            continue
+        if str(art.get("status")) == "published":
+            out["published"].append(art.get("slug"))
+
+
+def chain(cfg, target: str, ids: List[str], run_id: str) -> Dict[str, Any]:
+    """Review exactly the articles a live pipeline run just posted (same target, single flow, bot min_age 0). Never touches
+    other posts. -> {chained, run_id, published, awaiting_owner, not_recommended, deferred?, error?}."""
+    import copy
+    out: Dict[str, Any] = {"chained": True, "run_id": run_id, "ids": list(ids), "published": [], "awaiting_owner": [],
+                           "not_recommended": [], "other": []}
+    rcfg = copy.deepcopy(cfg)
+    rcfg["review"]["min_age_minutes"] = 0
+    run_dir = ROOT / "runs" / f"review_{run_id}"
+    api = None
+    try:
+        cfgmod.write_resolved(rcfg, run_dir, None, {"review_chain": True})
+        llm = LLM(rcfg, usage_path=run_dir / "usage.json")
+        api = build_reviewer_api(rcfg, target)
+        env = ReviewEnv(rcfg, api, llm, ROOT, run_id, True, cfgmod.api_target(rcfg, target)["base_url"])
+        doc = run_review(env, list(ids), int(rcfg["review"]["lookback_hours"]), max(len(ids), 1), target, run_dir, True)
+    except ReviewLocked as e:
+        out.update(deferred=True, note=f"review deferred: another review is running ({e})")
+        return out
+    except (SystemExit, Exception) as e:
+        err = f"{type(e).__name__}: {redact_url(str(e))[:160]}"
+        _reconcile_chain(out, ids, api, run_dir)   # a post may already have been published before the error
+        if out["published"] or out["awaiting_owner"] or out["not_recommended"]:
+            out.update(deferred=False, error=f"review stopped by an error ({err}); the other posts stay pending")
+        else:
+            out.update(deferred=True, note=f"review deferred: {err}")
+        return out
+    for a in doc.get("articles", []):
+        b = a.get("bucket")
+        slug = a.get("slug")
+        if b == "published":
+            out["published"].append(slug)
+        elif b in OWNER_BUCKETS:
+            out[b].append({"slug": slug, "reason": a.get("owner_reason")})
+        else:
+            out["other"].append({"slug": slug, "bucket": b, "reason": a.get("decision_reason")})
+    out["exit_code"] = doc.get("_code")
+    return out
+
+
 # ---- decide + act ----------------------------------------------------------------------------------------------
 
 def review_article(env: ReviewEnv, art_id: str) -> Dict[str, Any]:
-    """Review one article; returns the report dict (never raises except BudgetExceeded)."""
+    """Review one article; returns the report dict (never raises except BudgetExceeded). Adds `bucket` + `owner_reason`."""
+    rep = _review_article_core(env, art_id)
+    rep["bucket"], rep["owner_reason"] = bucket_for(env, rep)
+    return rep
+
+
+def _review_article_core(env: ReviewEnv, art_id: str) -> Dict[str, Any]:
     api = env.api
     rep: Dict[str, Any] = {"id": art_id, "gates": [], "model": {}, "unsourced_sentences": [], "fixes": [], "actions": [],
                            "decision": "hold", "decision_reason": "", "record": True, "mode": "review" if env.enforce else "report-only"}
@@ -1739,6 +1926,11 @@ def _run_locked(env, ids, lookback_hours, max_n, target, run_dir, ignore_lookbac
         log.error("ABORT: %s", e)
         code = EXIT_BLOCKED
     reps_out = [r for r in reps if r.get("decision") != "skip"]
+    if env.enforce:
+        try:
+            update_awaiting_owner(env, reps_out)
+        except Exception as e:   # the rolling file is a convenience for the dashboard; never fail the review for it
+            log.warning("awaiting_owner.json not updated: %s", e)
     mode = "review" if env.enforce else "report-only"
     doc = {"run_id": env.run_id, "target": target, "mode": mode, "spent_usd": round(env.llm.spent, 6), "exit_code": code,
            "scope": {"selected": todo, "skipped": skipped}, "articles": [_clean(r) for r in reps_out]}

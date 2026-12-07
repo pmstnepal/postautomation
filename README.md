@@ -23,6 +23,28 @@ is legacy-scraper selectors only.
 
 Design and status: `docs/plan-automation.md`.
 
+### Why nothing posted - triage
+
+Start with `runs/<run_id>/summary.json`:
+- `why_nothing_posted` (live runs with no post) is a one-line answer; `shortfall.<category>` = `{requested, posted, reasons:[{topic, stage, reason, detail}]}` in plain English (also printed as `SHORTFALL ...` lines at the end of the log).
+- `gather.json` `dropped[].detail` has the facts behind a gather drop: `usable` trusted domains, `non_article` pages skipped, `fetch_failures` (domain, error, tries), `topup`, `not_allowlisted`. `resolve_stats` counts `skipped_non_article`, `topup_attempts`, `topup_successes`; `fetch_retries` = `{retries, recovered, gave_up[]}`.
+- `scout.json` `excluded_low_fit` = topics kept out of a category because `category_fit` < `scout_min_category_fit`.
+
+Common causes:
+| symptom | cause | who |
+|---|---|---|
+| "only 1 trusted source" | the story was covered by one allowlisted publisher; other links were from sites not on the list | owner decision (allowlist / `min_sources` / syndication = one source are NOT changed by the pipeline) |
+| "<domain> link was a video/gallery/live page" | non-article page; the publisher's own article is tried via its feed, else skipped | working as designed; add a pattern to `non_article_path_patterns` if a new page type appears |
+| "<domain> connection failed after 3 tries" / "timed out" | transient network error survived 2 retries (1 s, 3 s backoff) | not a bug unless it repeats for one domain (then check that site / VPN) |
+| "<domain> refused access (HTTP 403)" | publisher blocks the fetch; never retried | owner decision (drop the domain from the allowlist or accept) |
+| "extra search ... added nothing" | the one top-up search (headline + allowlisted `site:` operators, US+NP) found no second trusted source | normal for niche stories |
+| "category fit 0.2 is below 0.6" | the scout would have forced a weak topic into the category | by design; an unfilled category is fine; tune `scout_min_category_fit` |
+| "the scout found only k topic(s)" | too few trending topics for that category | normal; widen `include_keywords`/`max_candidates` only if it repeats |
+| "already covered ..." | freshness DUPLICATE | by design |
+| `decoder.failures` / `call_budget_exhausted` | Google News decoder limits | bug-ish: raise `MAX_CALLS` only after looking at the log |
+
+Replacement topics: with `--counts` the scout returns up to 3 x N candidates per category and gather walks them until N are gathered, so a dropped topic is replaced by the next candidate at no extra writing cost.
+
 ### Per-category counts (`--counts`)
 
 `python -m pipeline.run --target prod --counts entertainment=2,nepal-news=1,sports=1 [--max-posts N] [--dry-run | --set dry_run=false]`
@@ -154,6 +176,20 @@ Owner rule 2026-12-06: no wrong date is ever published. LLMs never convert BS to
   human post -> hold with the found text and the expected value; the body is never edited.
 
 ## Reviewer (Phase 2, moderator bot)
+
+### Chained review and the three owner buckets
+
+After a LIVE `pipeline.run` that posted at least one article, `run.py` immediately reviews exactly those article ids (`pipeline.review.chain`: same `--target`, single flow, bot `min_age_minutes` 0, all gates, daily cap, `reviewHash`/409 rules unchanged; human posts are never touched because only ids are passed). Dry runs never chain. `--no-review` (one run) or `auto_review_after_post: false` switches it off; if `runs/review.lock` is busy the chain is recorded as `review deferred` and the posts stay pending for the normal review. `summary.json` gets `review: {chained, run_id, published[], awaiting_owner[], not_recommended[]}` and `outcome` ("posted 2: 1 published, 1 waiting for your approval - deaths topic"), also printed at the end of the log.
+
+Bot posts end in one of three buckets (`bucket` + `owner_reason` per article in `runs/review_<id>/review.json`; nothing is deleted or rejected):
+- `published` - all checks passed (including fix_then_publish).
+- `awaiting_owner` - doubt but worth publishing: never-auto topic class/terms (deaths, politics, crime, health...), partial corroboration (a few unsupported sentences while sources still meet `min_sources`), daily cap / deferral, a technical stop. Stays pending with a one-line reason and what to check.
+- `not_recommended` - failed a hard gate (unsourced core facts, wrong dates, footer/source rule, freshness duplicate, contradicted claims, SEO that cannot be fixed). Stays pending; edit or delete it on the site.
+Human posts keep publish / flag_for_author / hold (`flagged_for_author`, `hold`; a hold for a never-auto topic is `awaiting_owner`).
+`runs/awaiting_owner.json` is the rolling list the dashboard reads (`id, title, slug, created, bucket, reason, review_run_id`); entries are re-checked through the API at the next review run and dropped when the article is no longer pending.
+Not implemented: a model-confidence bucket (the model returns no confidence) and "near the daily cap" (only a reached cap defers).
+
+
 
     run_review.bat --target prod [--ids <id,...>] [--ignore-lookback]
     python -m pipeline.review --target local|prod [--ids a,b] [--ignore-lookback] [--lookback-hours 48] [--max N]

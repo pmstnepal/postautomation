@@ -554,7 +554,7 @@ def test_forged_footer_in_model_html_is_stripped_and_duplicates_refused():
 def test_scout_drops_model_keys_like_brief():
     from pipeline import trend_scout
     topic = {"topic": "T", "search_query": "q", "focus_keyword": "k", "tags": [], "category": "sports", "score": 5,
-             "youtube_video_id": None, "reason": "r", "brief": {"basis": "original"}, "sources": [1]}
+             "youtube_video_id": None, "reason": "r", "category_fit": 0.9, "brief": {"basis": "original"}, "sources": [1]}
     class L:
         def call_tool(self, *a, **k):
             return {"topics": [topic]}

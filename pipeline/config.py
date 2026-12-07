@@ -68,16 +68,16 @@ def parse_overrides(pairs: Optional[List[str]]) -> Dict[str, Any]:
 # Dict keys under which brand-new sub-keys are legitimate (everything else must already exist in campaign.yaml).
 _OPEN_DICTS = {"prices", "source_allowlist", "publisher_names"}
 
-LIST_KEYS = {"regions", "languages", "categories", "include_keywords", "exclude_keywords", "image_ok_domains",
+LIST_KEYS = {"non_article_path_patterns", "regions", "languages", "categories", "include_keywords", "exclude_keywords", "image_ok_domains",
              "review.site_categories", "review.never_auto_categories", "review.never_auto_terms",
              "review.bot_author_ids"}
-INT_KEYS = {"image_poll_timeout_s", "image_poll_interval_s","max_trust_tier", "recency_hours", "min_sources", "max_sources_per_topic", "source_token_cap",
+INT_KEYS = {"fetch_max_retries", "image_poll_timeout_s", "image_poll_interval_s","max_trust_tier", "recency_hours", "min_sources", "max_sources_per_topic", "source_token_cap",
             "max_articles_per_run", "per_category", "max_candidates", "freshness_window_days", "youtube.max_searches", "youtube.max_results",
             "review.lookback_hours", "review.max_articles", "review.max_publish_per_day", "review.min_age_minutes", "review.min_age_minutes_human", "review.advisory_history_max",
             "review.corroboration_recency_hours"}
-FLOAT_KEYS = {"token_budget_usd_per_run", "auto_publish_threshold", "freshness_prefilter_threshold",
+FLOAT_KEYS = {"scout_min_category_fit", "token_budget_usd_per_run", "auto_publish_threshold", "freshness_prefilter_threshold",
               "review.shingle_overlap_max", "review.human_min_claim_coverage", "review.max_removed_fraction"}
-BOOL_KEYS = {"dry_run", "allow_follow_ups", "youtube.enabled"}
+BOOL_KEYS = {"auto_review_after_post", "source_topup", "dry_run", "allow_follow_ups", "youtube.enabled"}
 DATE_KEYS = {"experiment_start", "experiment_end"}
 
 

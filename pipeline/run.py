@@ -19,6 +19,7 @@ from typing import Optional
 from . import config as cfgmod
 from . import flow
 from . import brief as briefmod
+from . import shortfall
 from . import freshness, media, publisher, source_gatherer, trend_scout, verifier
 from .common import CredentialsError, RunContext, poster_credentials, youtube_key
 from .llm import BudgetExceeded, LLM
@@ -114,8 +115,34 @@ def category_counts(requested, gather, write, publish) -> dict:
     return out
 
 
+def review_chain(cfg, target, ids, run_id):   # indirection so tests can stub the reviewer
+    from . import review
+    return review.chain(cfg, target, ids, run_id)
+
+
+def maybe_chain_review(ctx, cfg, args, code) -> dict:
+    """Review exactly this run's posted articles right after a LIVE run (never after a dry run)."""
+    if ctx.dry_run:
+        return {"chained": False, "reason": "dry run"}
+    if args.no_review:
+        return {"chained": False, "reason": "--no-review"}
+    if not cfg.get("auto_review_after_post", True):
+        return {"chained": False, "reason": "auto_review_after_post is false"}
+    try:
+        ids = [str(r["id"]) for r in ctx.read("publish").get("results", []) if r.get("result") == "posted" and r.get("id")]
+    except (FileNotFoundError, json.JSONDecodeError):
+        ids = []
+    if not ids:
+        return {"chained": False, "reason": "nothing was posted"}
+    try:
+        return review_chain(cfg, args.target, ids, ctx.run_id)
+    except BudgetExceeded as e:
+        return {"chained": True, "run_id": ctx.run_id, "deferred": True, "note": f"review stopped: {e}", "published": [],
+                "awaiting_owner": [], "not_recommended": []}
+
+
 def write_summary(ctx, llm, exit_code: int, target: Optional[str] = None, flow_rows=None, requested=None,
-                  brief=None) -> None:
+                  brief=None, review_block=None) -> None:
     """runs/<id>/summary.json: target, spend, posted articles, image source per article, resolve stats, failures."""
     def load(name):
         try:
@@ -156,7 +183,24 @@ def write_summary(ctx, llm, exit_code: int, target: Optional[str] = None, flow_r
                             "per_category": requested.get("per_category")}
         doc["per_category_counts"] = category_counts(requested, gather, write, publish)
     (ctx.run_dir / "summary.json").write_text(json.dumps(doc, indent=2, ensure_ascii=False), encoding="utf-8")
-    log.info("summary: %s", {k: v for k, v in doc.items() if k != "fetch_errors"})
+    doc["fetch_retries"] = gather.get("fetch_retries")
+    if review_block is not None:
+        doc["review"] = review_block
+        if doc["posted"]:
+            doc["outcome"] = shortfall.outcome_line(len(doc["posted"]), review_block)
+    sf = shortfall.build(requested, scout, gather, load("freshness"), write, publish)
+    if requested:
+        doc["shortfall"] = sf
+    if not ctx.dry_run and not doc["posted"]:
+        doc["why_nothing_posted"] = shortfall.why_nothing_posted(sf, scout, gather)
+    (ctx.run_dir / "summary.json").write_text(json.dumps(doc, indent=2, ensure_ascii=False), encoding="utf-8")
+    log.info("summary: %s", {k: v for k, v in doc.items() if k not in ("fetch_errors", "shortfall")})
+    if doc.get("why_nothing_posted"):
+        log.warning("%s", doc["why_nothing_posted"])
+    for line in shortfall.log_lines(sf if requested else {}):
+        log.info("%s", line)
+    if doc.get("outcome"):
+        log.info("%s", doc["outcome"])
 
 
 def build_api(cfg, target: str, env=None):
@@ -202,6 +246,8 @@ def main(argv=None) -> int:
                     help="subset of nepal-news,entertainment,sports; only these categories are scouted and written")
     ap.add_argument("--per-category", type=int, metavar="N", dest="per_category",
                     help="1..5 topics per selected category (cap for the run = categories x N)")
+    ap.add_argument("--no-review", action="store_true", dest="no_review",
+                    help="do not run the reviewer on this run's posted articles (live runs review them at once by default)")
     ap.add_argument("--counts", metavar="CAT=N,...",
                     help="posts per category, e.g. entertainment=2,nepal-news=1,sports=1 (each 1..5, total <= 15); "
                     "exclusive with --categories/--per-category/--brief")
@@ -323,7 +369,8 @@ def main(argv=None) -> int:
     except StageInputError as e:
         log.error("%s", e)
         code = EXIT_INPUT
-    write_summary(ctx, llm, code, args.target, flog.rows, requested, brief)
+    review_block = maybe_chain_review(ctx, cfg, args, code)
+    write_summary(ctx, llm, code, args.target, flog.rows, requested, brief, review_block)
     log.info("done; artifacts in %s (spent ~$%.4f)", run_dir, llm.spent)
     return code
 

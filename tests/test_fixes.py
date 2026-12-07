@@ -270,8 +270,8 @@ def test_scout_handles_null_score_and_malformed_topics():
 
     class L:
         def call_tool(self, *a, **k):
-            return {"topics": [{"topic": "A", "search_query": "a", "category": "nepal-news", "score": None},
-                               {"topic": "B", "search_query": "b", "category": "nepal-news", "score": "80"},
+            return {"topics": [{"topic": "A", "search_query": "a", "category": "nepal-news", "score": None, "category_fit": 0.9},
+                               {"topic": "B", "search_query": "b", "category": "nepal-news", "score": "80", "category_fit": 0.9},
                                "garbage", {"category": "nepal-news"}]}
     out = trend_scout.score_candidates(L(), c, [{"source": "google_news", "text": "x"}])
     assert [t["topic"] for t in out] == ["B", "A"] and out[1]["score"] == 0.0
