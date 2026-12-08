@@ -77,7 +77,7 @@ INT_KEYS = {"youtube_embed_days", "fetch_max_retries", "image_poll_timeout_s", "
             "review.corroboration_recency_hours"}
 FLOAT_KEYS = {"scout_min_category_fit", "token_budget_usd_per_run", "auto_publish_threshold", "freshness_prefilter_threshold",
               "review.shingle_overlap_max", "review.human_min_claim_coverage", "review.max_removed_fraction"}
-BOOL_KEYS = {"promo_images", "openverse", "youtube_embed", "auto_review_after_post", "source_topup", "dry_run", "allow_follow_ups", "youtube.enabled"}
+BOOL_KEYS = {"promo_images", "handout_images", "openverse", "youtube_embed", "auto_review_after_post", "source_topup", "dry_run", "allow_follow_ups", "youtube.enabled"}
 DATE_KEYS = {"experiment_start", "experiment_end"}
 
 

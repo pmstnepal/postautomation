@@ -104,6 +104,7 @@ def seed(root, slug, hard):
 def review(tmp_path, art, llm, hard):
     c = cfg()
     c["review"]["min_age_minutes"] = 0
+    c["review"]["repair_images"] = False
     seed(tmp_path, art["slug"], hard)
     env, api = tr.make_env(c, tmp_path, [art], llm, enforce=True)
     return tr.rv.review_article(env, art["id"]), api
@@ -131,7 +132,7 @@ def test_terms_free_nepal_news_disaster_with_two_sources_is_held_never_published
     assert not api.ops("PATCH") and api.arts["d1"]["status"] == "pending"
     assert r["owner_reason"].startswith("Sensitive topic") and "hard news (disaster)" in r["owner_reason"]
     r2, api2 = review(tmp_path, dict(art, id="d2", slug="village-d2"), llm, hard=False)       # control: same post, not hard -> published
-    assert r2["bucket"] == "published" and api2.ops("PATCH")
+    assert r2["bucket"] == "published" and api2.ops("PATCH"), r2["owner_reason"]
 
 
 @pytest.mark.parametrize("cat,text", [("sports", "Avalanche on Everest leaves climbers stranded near the camp"),

@@ -17,6 +17,7 @@ NEW_NEVER_AUTO_TERMS = {"avalanche", "flood", "landslide", "earthquake", "quake"
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "real_terms: run with the full never_auto_terms list")
+    config.addinivalue_line("markers", "real_images: run with review.repair_images enabled")
 
 
 @pytest.fixture(autouse=True)
@@ -31,6 +32,8 @@ def _legacy_never_auto_terms(request, monkeypatch):
         rv = c.get("review") or {}
         if rv.get("never_auto_terms"):
             rv["never_auto_terms"] = [t for t in rv["never_auto_terms"] if t not in NEW_NEVER_AUTO_TERMS]
+        if not request.node.get_closest_marker("real_images") and "repair_images" in rv:
+            rv["repair_images"] = False   # older reviewer fixtures have no image/upload plumbing; tests marked `real_images` use the real default
         return c
     monkeypatch.setattr(cfgmod, "load_config", wrapped)
 

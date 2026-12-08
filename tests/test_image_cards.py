@@ -23,6 +23,10 @@ def cfg(**o):
 
 def png(size=(600, 900), color=(10, 160, 60), fmt="PNG", exif=None):
     im = Image.new("RGB", size, color)
+    d = ImageDraw.Draw(im)   # textured (the low-information guard rejects flat images)
+    for i in range(12):
+        x, y = (i * 97) % max(1, size[0] - 120), (i * 151) % max(1, size[1] - 120)
+        d.rectangle([x, y, x + 120 + i * 9, y + 100 + i * 7], fill=((i * 53) % 256, (i * 91 + 40) % 256, (i * 29 + 200) % 256))
     buf = io.BytesIO()
     kw = {}
     if exif is not None:
@@ -71,7 +75,9 @@ def layout_data(layout, headline):
             "quote": dict(base, quote="There were only five to ten people in the shows they were given.", attribution="Tripti Giri"),
             "score": dict(base, category="sports", team_a="Nepal", team_b="Uganda", result="won by 66 runs"),
             "poster": dict(base, poster=Image.new("RGB", (600, 900), (10, 160, 60)), credit="Poster: Kabaddi 5 / via Ratopati English"),
-            "photo": dict(base, photo=Image.new("RGB", (900, 600), (80, 120, 200)), label="Representative image")}[layout]
+            "photo": dict(base, photo=Image.new("RGB", (900, 600), (80, 120, 200)), label="Representative image", caption="Jane Doe, CC BY-SA 4.0"),
+            "collage": dict(base, images=[Image.new("RGB", (900, 600), c) for c in ((80, 120, 200), (200, 120, 80), (60, 160, 90), (150, 90, 180))],
+                            caption="Images: Official Channel / YouTube; Jane Doe, CC BY-SA 4.0 / Wikimedia Commons; Flag of Nepal, Public domain")}[layout]
 
 
 @pytest.mark.parametrize("layout", list(cards.LAYOUTS))
@@ -235,9 +241,11 @@ def test_chain_hard_news_never_gets_promo_or_photo():
 def test_chain_commons_photo_is_labelled_representative_and_credited(monkeypatch):
     t = topic(topic="Nepali film festival opens in Dallas", search_query="Nepali film festival Dallas", focus_keyword="Dallas festival",
               sources=[source(text="The Nepali film festival opens in Dallas.", title="Dallas")])
-    monkeypatch.setattr(media, "commons_candidate", lambda topic_, fetch: {"image_url": "https://upload.wikimedia.org/x.jpg", "ua": "ua",
-                        "credit": "Photo: Jane Doe, CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0), via Wikimedia Commons",
-                        "page_url": "https://commons.wikimedia.org/wiki/File:X.jpg", "subject_hit": False})
+    info = {"image_url": "https://upload.wikimedia.org/x.jpg", "ua": "ua", "origin": "commons", "title": "x.jpg",
+            "credit": "Photo: Jane Doe, CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0), via Wikimedia Commons",
+            "page_url": "https://commons.wikimedia.org/wiki/File:X.jpg"}
+    monkeypatch.setattr(media, "commons_infos", lambda q, fetch=None, limit=3: [info])
+    monkeypatch.setattr(media, "openverse_infos", lambda q, fetch=None, limit=3: [])
     item = media.process_article(C, article(t, "Nepali film festival opens in Dallas", "<p>x</p>"), None, True,
                                  fetch_stub({"https://upload.wikimedia.org/x.jpg": png((900, 600), (60, 90, 160))}))
     assert item["image_source"] == "commons" and item["image_credit"].startswith("Representative image: Jane Doe, CC BY-SA 4.0")

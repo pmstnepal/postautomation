@@ -430,6 +430,8 @@ class ReviewEnv:
         self.cfg, self.api, self.llm, self.root, self.run_id = cfg, api, llm, Path(root), run_id
         self.enforce, self.base_url = enforce, base_url
         self.fetch = fetch or source_gatherer.fetch_html
+        self.fetch_bytes = source_gatherer.fetch_bytes        # image downloads (SSRF-guarded); tests inject a stub
+        self.media_cdn = None                                  # set by main()/chain() for the readiness poll
         self.news_search = news_search
         self.search_fn = search_fn or freshness.search_site
         self.now = now or datetime.now(timezone.utc)
@@ -493,8 +495,9 @@ def deterministic_gates(env: ReviewEnv, art: Dict[str, Any], kind: str) -> List[
         if art.get("imageKey"):
             from .promo import agency_only
             ag = agency_only(foot["image_credit"])
-            if ag:   # press-agency / named-photographer credits are never acceptable on a bot post (owner decision 2026-12-08)
-                gates.append(gate("image_credit", False, f"agency/photographer credit {ag!r}: {foot['image_credit'][:100]}"))
+            if ag:   # press-agency / named-photographer credits are never acceptable: the image is REPLACED (never a hold reason)
+                gates.append(gate("image_credit", False, f"agency/photographer credit {ag!r}: {foot['image_credit'][:100]}",
+                                  fixable=bool(rv.get("repair_images", True))))
             elif foot["image_credit"]:
                 gates.append(gate("image_credit", True, foot["image_credit"][:120]))
             else:   # branded title cards legitimately carry no credit; an uncredited photo cannot be told apart here
@@ -1268,6 +1271,62 @@ def plan_sentence_removal(env: ReviewEnv, art: Dict[str, Any], model: Dict[str, 
     return content, removed, None
 
 
+
+# ---- images of BOT posts: never a hold reason - credit normalised, or the image replaced through the same chain ---------------------------------
+ALLOWED_IMAGE_ORIGINS = {"promo", "collage", "youtube", "commons", "openverse", "card", "og", "brief", "flag"}
+CREDIT_OK_RE = re.compile(r"^(?:photo|poster|image|images|representative image)\b", re.I)
+
+
+def image_plan(art: Dict[str, Any], rec: Optional[Dict[str, Any]], content: str) -> Dict[str, Any]:
+    """{'action': 'none'|'credit'|'replace', 'reason', 'credit'} for a bot post, from the footer credit, the imageKey and the pipeline's media record."""
+    from .promo import agency_only
+    foot = parse_footer(content or "")
+    credit = (foot.get("image_credit") or "").strip()
+    origin, rec_credit = (rec or {}).get("image_origin"), (rec or {}).get("image_credit")
+    if not art.get("imageKey"):
+        return {"action": "replace", "reason": "no image: a designed card is made"}
+    ag = agency_only(credit)
+    if ag:
+        return {"action": "replace", "reason": f"agency/press credit {ag!r}: the image is replaced by an allowed one"}
+    if credit and CREDIT_OK_RE.match(credit):
+        if credit.lower().startswith("poster") and origin != "promo":
+            return {"action": "replace", "reason": "a 'Poster' credit the pipeline's media record does not confirm"}
+        return {"action": "none", "reason": "credited"}
+    if origin in ALLOWED_IMAGE_ORIGINS and rec_credit:
+        return {"action": "credit", "credit": rec_credit, "reason": "credit line added from the pipeline's media record"}
+    if origin in ALLOWED_IMAGE_ORIGINS and not credit and not rec_credit:
+        return {"action": "none", "reason": "designed card / uncredited by design"}
+    return {"action": "replace", "reason": "unknown image origin and no media record: replaced by an allowed image"}
+
+
+def set_footer_credit(content: str, credit: Optional[str], names: Optional[Dict[str, str]] = None) -> Optional[str]:
+    """Rebuild the compact sources line with the SAME links and a (new) credit; None when the footer cannot be rebuilt safely."""
+    foot = parse_footer(content or "")
+    if not foot["present"] or foot["legacy"] or not foot["sources"]:
+        return None
+    pat = re.compile(r'<section class="pmst-sources".*?</section>', re.S)
+    if len(pat.findall(content)) != 1:
+        return None
+    links = [(s["url"], publisher.display_name(s["url"], s["label"], names)) for s in foot["sources"]]
+    return pat.sub(lambda _m: publisher.sources_line(links, credit), content, count=1)
+
+
+def regenerate_image(env: "ReviewEnv", art: Dict[str, Any], srcs: List[Dict[str, Any]], rec: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Run the SAME image chain the pipeline uses (poster -> collage/photo -> designed card) for this post, upload it and return
+    {imageKey, credit, origin, pending}. Hard news gets the designed card only (the chain enforces it)."""
+    from . import media
+    topic = {"topic": art.get("title") or "", "search_query": art.get("seoFocusKeyword") or art.get("title") or "",
+             "focus_keyword": art.get("seoFocusKeyword") or "", "category": art.get("category"),
+             "topic_class": (rec or {}).get("topic_class"), "sources": [x for x in srcs if x.get("loaded", True)]}
+    article = {"topic": topic, "draft": {"title": art.get("title") or "", "html": plain_body(art.get("content") or "")}}
+    item = media.process_article(env.cfg, article, env.api, False, fetch=env.fetch_bytes, media_cdn=env.media_cdn,
+                                 sleep=lambda s: None, root=env.root)
+    key = item.get("imageKey") or item.get("pending_image_key")   # CDN thumbnail not ready yet: publish anyway (the site shows it once processed)
+    if not key:
+        raise RuntimeError(f"image chain produced no uploadable image ({item.get('image_error') or item.get('image_errors')})")
+    return {"imageKey": key, "credit": item.get("image_credit"), "origin": item.get("image_origin"), "pending": not item.get("imageKey")}
+
+
 # ---- flag for author (human posts) ------------------------------------------------------------------------------
 
 MARKER = "[Needs update] "
@@ -1411,7 +1470,7 @@ def record_review(env: ReviewEnv, aid: str, rep: Dict[str, Any]) -> None:
 # ---- owner buckets (owner rule 2026-12-07: all checks pass -> no approval loop; doubt but worth publishing -> keep it) ----
 
 SENSITIVE_GATES = {"never_auto_keywords", "never_auto_topic", "owner_check_names"}   # last: names/quotes translated from a Nepali source
-HARD_GATES = {"copying", "image_credit", "dates", "facts", "freshness", "sources", "sources_footer", "original_footer", "original_images", "brief_record",
+HARD_GATES = {"copying", "dates", "facts", "freshness", "sources", "sources_footer", "original_footer", "original_images", "brief_record",
               "category", "banned_terms", "flag_marker", "footer_format"}
 NEXT_STEP_NOT_RECOMMENDED = "edit it on the site, or delete it"
 
@@ -1621,6 +1680,7 @@ def chain(cfg, target: str, ids: List[str], run_id: str) -> Dict[str, Any]:
         llm = LLM(rcfg, usage_path=run_dir / "usage.json")
         api = build_reviewer_api(rcfg, target)
         env = ReviewEnv(rcfg, api, llm, ROOT, run_id, True, cfgmod.api_target(rcfg, target)["base_url"])
+        env.media_cdn = cfgmod.api_target(rcfg, target).get("media_cdn")
         doc = run_review(env, list(ids), int(rcfg["review"]["lookback_hours"]), max(len(ids), 1), target, run_dir, True)
     except ReviewLocked as e:
         out.update(deferred=True, note=f"review deferred: another review is running ({e})")
@@ -1877,6 +1937,20 @@ def _evaluate(env: ReviewEnv, art: Dict[str, Any], kind: str, rep: Dict[str, Any
         new_content, new_title = nc or new_content, nt or new_title
         fields.update(nf)
         rep["fixes"] += ffix
+    if kind == "bot" and env.rv.get("repair_images", True):
+        cur_c = new_content or art.get("content") or ""
+        ip = image_plan(art, rep.get("_rec"), cur_c)
+        rep["image_plan"] = ip
+        if ip["action"] == "credit":
+            nc = set_footer_credit(cur_c, ip["credit"], env.cfg.get("publisher_names"))
+            if nc is None:   # an old/odd footer: a credit that cannot be placed consistently is never guessed
+                rep.update(decision="hold", decision_reason="image credit cannot be added: the sources footer cannot be rebuilt safely")
+                return
+            new_content = nc
+            rep["fixes"].append({"field": "content", "kind": "image", "before": "no / malformed credit", "after": ip["credit"][:120], "reason": ip["reason"]})
+        elif ip["action"] == "replace":
+            rep["fixes"].append({"field": "imageKey", "kind": "image", "before": art.get("imageKey") or "(none)", "after": "(new allowed image)", "reason": ip["reason"]})
+            rep["image_replace_pending"] = True   # generated + uploaded in _act, after min_age / daily cap / the fresh GET (no orphan uploads)
     if kind == "bot" and parse_footer(new_content or art.get("content") or "")["legacy"]:
         nf = normalize_footer(new_content or art.get("content") or "", env.cfg.get("publisher_names"))
         if nf is None:
@@ -2007,8 +2081,26 @@ def _act(env: ReviewEnv, art: Dict[str, Any], kind: str, rep: Dict[str, Any]) ->
         fresh = _fresh_get(env, art, rep)
         if fresh is None:
             return
+        if rep.get("image_replace_pending") and env.enforce:
+            base = plan["content"] or fresh["content"]
+            try:
+                new_img = regenerate_image(env, fresh, rep.get("_srcs") or [], rep.get("_rec"))
+            except Exception as e:   # extremely rare: no allowed image could be made or uploaded
+                _hold(rep, f"could not replace a disallowed/missing image: {type(e).__name__}: {redact_url(str(e))[:120]}")
+                return
+            cur_credit = (parse_footer(base).get("image_credit") or "").strip()
+            if (new_img["credit"] or "") != cur_credit:
+                nc = set_footer_credit(base, new_img["credit"], env.cfg.get("publisher_names"))
+                if nc is None:
+                    _hold(rep, "new image credit cannot be placed: the sources footer cannot be rebuilt safely")
+                    return
+                plan["content"] = nc
+            plan["fields"]["imageKey"] = new_img["imageKey"]
+            rep["image_replaced"] = new_img
         body = {"title": plan["title"] or fresh["title"], "slug": fresh["slug"], "content": plan["content"] or fresh["content"],
                 **plan["fields"]}
+        if "imageKey" in body:
+            body["imageKey"] = str(body["imageKey"])
         if "tags" in body:
             body["tags"] = list(body["tags"])
         if not _put(env, art, rep, body, fresh):
@@ -2120,6 +2212,8 @@ def _invariant_problem(before: Dict[str, Any], after: Dict[str, Any], kind: str,
     if after.get("slug") != before.get("slug") or after.get("category") != before.get("category") \
             or (after.get("excerpt") or "") != (want_excerpt or ""):
         return "slug/category/excerpt differ from the plan"
+    if "imageKey" in plan["fields"] and str(after.get("imageKey") or "") != str(plan["fields"]["imageKey"]):
+        return "imageKey after the PUT differs from the planned image (the API may have ignored it)"
     if kind == "human":
         if after.get("title") != before.get("title") or (after.get("content") or "") != (before.get("content") or ""):
             return "a human post's title/body changed (only SEO fields may change)"
@@ -2367,6 +2461,7 @@ def main(argv=None) -> int:
         log.warning("TARGET=PROD: live production API (mode=%s)", "review" if write else "report-only")
     api = build_reviewer_api(cfg, args.target)
     env = ReviewEnv(cfg, api, llm, ROOT, run_id, write, base_url)
+    env.media_cdn = cfgmod.api_target(cfg, args.target).get("media_cdn")
     try:
         doc = run_review(env, ids, lookback, max_n, args.target, run_dir, bool(args.ignore_lookback))
     except ReviewLocked as e:

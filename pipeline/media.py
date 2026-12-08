@@ -22,7 +22,8 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from . import cards, promo, source_policy, yt_embed
 from .common import external_id, registrable_domain
-from .source_gatherer import fetch_bytes
+from . import handout, imgguard
+from .source_gatherer import fetch_bytes, fetch_html
 
 log = logging.getLogger(__name__)
 BRAND_RGB = (0xFE, 0x52, 0x52)  # #fe5252
@@ -280,6 +281,127 @@ def openverse_candidate(topic: Dict[str, Any], fetch: Callable = fetch_bytes) ->
     return None
 
 
+
+# ---- the ALLOWED image pool for collages / single photos (owner decision 2026-12-08) --------------------------------------------------------
+# official YouTube thumbnail (from the official channel yt_embed found), Wikimedia Commons / Openverse CC0 / BY / BY-SA photos of the
+# people / places / venue, public-domain flags. NEVER publisher / agency / staff news photos.
+
+def short_credit(credit: str) -> str:
+    c = re.sub(r"^(?:Photo|Image|Representative image)s?:\s*", "", str(credit or "")).strip()
+    c = re.sub(r"\s*\(https?://[^)]*\)", "", c)
+    return c.replace("via Wikimedia Commons", "Wikimedia Commons").replace(", via Openverse", " / Openverse")[:90]
+
+
+def commons_infos(query: str, fetch: Callable = fetch_bytes, limit: int = 3) -> List[Dict[str, Any]]:
+    out = []
+    for info in commons_search(query, fetch):
+        credit = commons_credit(info)
+        url = info.get("thumburl") or info.get("url")
+        if credit and url and info.get("mime") in ("image/jpeg", "image/png", "image/webp") and int(info.get("width") or 0) >= MIN_WIDTH:
+            out.append({"image_url": url, "credit": credit, "page_url": info.get("descriptionurl") or url, "ua": COMMONS_UA,
+                        "origin": "commons", "title": str(info.get("descriptionurl") or url)})
+            if len(out) >= limit:
+                break
+    return out
+
+
+def openverse_infos(query: str, fetch: Callable = fetch_bytes, limit: int = 3) -> List[Dict[str, Any]]:
+    params = {"q": query, "license": "cc0,by,by-sa", "page_size": 8, "category": "photograph", "mature": "false"}
+    data, _ = fetch(f"{OPENVERSE_API}?{urlencode(params)}", 2_000_000, ua=COMMONS_UA)
+    out = []
+    for r in (json.loads(data).get("results") or []):
+        credit = openverse_credit(r)
+        url = r.get("url")
+        if credit and url and int(r.get("width") or 0) >= MIN_WIDTH and urlparse(url).scheme == "https":
+            out.append({"image_url": url, "credit": credit, "page_url": r.get("foreign_landing_url") or url, "ua": COMMONS_UA,
+                        "origin": "openverse", "title": f"{r.get('title') or ''} {url}"})
+            if len(out) >= limit:
+                break
+    return out
+
+
+def flag_info(team: str, fetch: Callable = fetch_bytes) -> Optional[Dict[str, Any]]:
+    """A public-domain / CC0 flag file from Commons ('Flag of <team>')."""
+    for info in commons_search(f"Flag of {team}", fetch):
+        lic = _meta(info, "LicenseShortName")
+        url = info.get("thumburl") or info.get("url")
+        if re.match(r"(?i)^(pd|public domain|cc0)", lic) and commons_license_ok(lic) and url and "flag" in str(info.get("descriptionurl") or url).lower() \
+                and info.get("mime") in ("image/jpeg", "image/png", "image/webp"):
+            return {"image_url": url, "credit": f"Image: Flag of {team}, {lic}, via Wikimedia Commons", "page_url": info.get("descriptionurl") or url,
+                    "ua": COMMONS_UA, "origin": "flag", "title": "flag"}
+    return None
+
+
+def _load(fetch: Callable, info: Dict[str, Any]) -> Optional[Image.Image]:
+    try:
+        kw = {"ua": info["ua"]} if info.get("ua") else {}
+        data, _ct = fetch(info["image_url"], MAX_FETCH_BYTES, **kw)
+        im = load_image(data)
+        li = imgguard.low_information(im)
+        if li:
+            log.info("pool image skipped (%s): %s", info.get("origin"), li)
+            return None
+        return im
+    except Exception as e:
+        log.info("pool image skipped (%s): %s", info.get("origin"), e)
+        return None
+
+
+def build_pool(cfg: Dict[str, Any], topic: Dict[str, Any], fetch: Callable, hard: bool, yt: Optional[Dict[str, str]],
+               limit: int = 4) -> List[Dict[str, Any]]:
+    """-> [{image, credit, short, page_url, origin, subject_hit}] (<= limit). Hard news: photos of PLACES only, no thumbnail, no people."""
+    from . import core_facts, relevance
+    pool: List[Dict[str, Any]] = []
+    seen: set = set()
+
+    def add(info: Dict[str, Any], subject_hit: bool = False) -> None:
+        if len(pool) >= limit or info["image_url"] in seen:
+            return
+        seen.add(info["image_url"])
+        im = _load(fetch, info)
+        if im is not None:
+            pool.append({"image": im, "credit": info["credit"], "short": short_credit(info["credit"]), "page_url": info["page_url"],
+                         "origin": info["origin"], "subject_hit": subject_hit})
+    if yt and not hard:   # the official channel's own thumbnail (maxres, then hq)
+        for variant in ("maxresdefault", "hqdefault"):
+            before = len(pool)
+            add({"image_url": f"https://i.ytimg.com/vi/{yt['videoId']}/{variant}.jpg", "credit": f"Image: {yt.get('channel') or 'official channel'} / YouTube",
+                 "page_url": yt.get("url"), "origin": "youtube", "ua": None}, True)
+            if len(pool) > before:
+                break
+    text = f"{topic.get('topic', '')} {topic.get('search_query', '')}"
+    places = list(dict.fromkeys(d for _c, d in core_facts.find_places(text)))
+    ents = [] if hard else [e.title() for e in relevance.entities(topic)]
+    queries = (ents + places)[:4] or ([] if hard else commons_queries(str(topic.get("topic", "")))[:2])   # generic fallback: keyword query
+    ov_left = 2 if cfg.get("openverse", True) else 0
+    for q in queries:
+        if len(pool) >= limit:
+            break
+        try:
+            for info in commons_infos(q, fetch):
+                add(info, q.lower() in info["title"].lower().replace("_", " "))
+        except Exception as e:
+            log.info("commons pool query %r failed: %s", q, e)
+        if len(pool) < 2 and ov_left:
+            ov_left -= 1
+            try:
+                for info in openverse_infos(q, fetch):
+                    add(info, q.lower() in info["title"].lower())
+            except Exception as e:
+                log.info("openverse pool query %r failed: %s", q, e)
+    if topic.get("category") == "sports" and not hard and len(pool) < limit:   # team / country flags (public domain only)
+        from . import cards
+        m = cards._RESULT.search(str(topic.get("topic", ""))) or cards._VS.search(str(topic.get("topic", "")))
+        for team in ([m.group("a").strip(), m.group("b").strip()] if m else [])[:2]:
+            try:
+                fi = flag_info(team, fetch)
+            except Exception:
+                fi = None
+            if fi:
+                add(fi, True)
+    return pool[:limit]
+
+
 # ---- upload + readiness poll ------------------------------------------------------------
 
 def wait_until_ready(cdn: Optional[str], image_key: str, interval: float, timeout: float,
@@ -363,8 +485,9 @@ def process_brief_images(cfg, article, brief, api, dry_run, fetch, media_cdn, sl
 def process_article(cfg: Dict[str, Any], article: Dict[str, Any], api=None, dry_run: bool = True,
                     fetch: Callable = fetch_bytes, media_cdn: Optional[str] = None,
                     sleep: Callable = time.sleep, clock: Callable = time.monotonic, root=None, out_dir=None,
-                    yt_key: Optional[str] = None) -> Dict[str, Any]:
+                    yt_key: Optional[str] = None, fetch_page: Optional[Callable] = None) -> Dict[str, Any]:
     topic = article["topic"]
+    yt = None
     result: Dict[str, Any] = {"topic": topic["topic"], "imageKey": None, "image_credit": None,
                               "image_source_url": None, "image_source": "none",
                               "youtubeLink": (topic.get("youtube") or {}).get("url")}
@@ -373,6 +496,7 @@ def process_article(cfg: Dict[str, Any], article: Dict[str, Any], api=None, dry_
             yt = yt_embed.find_official(yt_key, cfg, topic, hard=source_policy.is_hard(cfg, topic))
             if yt:
                 result.update(youtubeLink=yt["url"], youtube_channel=yt["channel"], youtube_title=yt["title"][:120])
+
     except Exception as e:
         log.warning("youtube embed skipped for %r: %s", topic["topic"], e)
     if cfg["image_policy"] == "none":
@@ -395,13 +519,23 @@ def process_article(cfg: Dict[str, Any], article: Dict[str, Any], api=None, dry_
         origin, cand, img, layout, data_ = "card", {"credit": None, "page_url": None}, None, "default", dict(base)
         # 1. official promo/poster of the story's own subject, inside our frame (never altered)
         try:
-            pr = promo.find(cfg, topic, fetch, MAX_FETCH_BYTES, hard)
+            pr = promo.find(cfg, topic, fetch, MAX_FETCH_BYTES, hard, fetch_page or fetch_html)
         except Exception as e:
             log.warning("promo search skipped for %r: %s", topic["topic"], e)
             pr = None
         if pr:
             layout, data_ = "poster", dict(base, poster=pr["image"], credit=pr["credit"])
             origin, cand = "promo", {"credit": pr["credit"], "page_url": pr["page_url"]}
+        # 1a. shared handout: the same image on >= 2 independent outlets, no agency / photographer credit (not hard news)
+        if layout == "default" and not hard:
+            try:
+                ho = handout.find(cfg, topic, fetch, MAX_FETCH_BYTES, hard, promo.discovery_pages(topic, fetch_page or fetch_html), fetch_page or fetch_html)
+            except Exception as e:
+                log.warning("handout search skipped for %r: %s", topic["topic"], e)
+                ho = None
+            if ho:
+                layout, data_ = "poster", dict(base, poster=ho["image"], credit=ho["credit"])
+                origin, cand = "handout", {"credit": ho["credit"], "page_url": ho["page_url"]}
         # 1b. a publisher photo the owner cleared (image_ok_domains)
         if layout == "default" and not hard:
             try:
@@ -409,33 +543,29 @@ def process_article(cfg: Dict[str, Any], article: Dict[str, Any], api=None, dry_
                 if oc:
                     odata, _ct = fetch(oc["image_url"], MAX_FETCH_BYTES)
                     img, origin, cand = load_image(odata), "og", oc
+                    if imgguard.low_information(img):
+                        img, origin, cand = None, "card", {"credit": None, "page_url": None}
             except Exception as e:
                 log.warning("og image skipped for %r: %s", topic["topic"], e)
                 result.setdefault("image_errors", []).append(f"og: {e}")
-        # 2. designed card from VERIFIED facts (big number / quote / scoreline)
+        # 2. COLLAGE (2-4 allowed images) or a SINGLE licensed photo with a headline band; never publisher/agency/staff photos
+        if img is None and layout == "default" and cfg.get("image_policy") != "none":
+            pool = build_pool(cfg, topic, fetch, hard, yt, 4)
+            if len(pool) >= 2:
+                caption = "Images: " + "; ".join(p["short"] for p in pool)
+                layout, data_ = "collage", dict(base, images=[p["image"] for p in pool], caption=caption)
+                credits = "; ".join(re.sub(r"^(?:Photo|Image|Representative image)s?:\s*", "", p["credit"]) for p in pool)
+                origin, cand = "collage", {"credit": f"Images: {credits}", "page_url": None}
+            elif len(pool) == 1:
+                p = pool[0]
+                generic = p["origin"] in ("commons", "openverse") and not p["subject_hit"]
+                credit_ = p["credit"].replace("Photo:", "Representative image:", 1) if generic else p["credit"]
+                layout, data_ = "photo", dict(base, photo=p["image"], label="Representative image" if generic else "", caption=p["short"])
+                origin, cand = p["origin"], {"credit": credit_, "page_url": p["page_url"]}
+        # 3. last resort: a designed card from VERIFIED facts (big number / quote / scoreline) or the headline card
         if img is None and layout == "default":
             layout, data_ = cards.pick_layout(cfg, topic, draft, corpus, hard)
             origin, cand = "card", {"credit": None, "page_url": None}
-        # 3. licensed photo background (Wikimedia Commons, Openverse), credited
-        if img is None and layout == "default" and not hard:
-            for name, finder in (("commons", lambda: commons_candidate(topic, fetch)),
-                                 ("openverse", (lambda: openverse_candidate(topic, fetch)) if cfg.get("openverse", True) else (lambda: None))):
-                try:
-                    pc = finder()
-                    if not pc:
-                        continue
-                    kw = {"ua": pc["ua"]} if pc.get("ua") else {}
-                    pdata, _ct = fetch(pc["image_url"], MAX_FETCH_BYTES, **kw)
-                    photo = load_image(pdata)
-                except Exception as e:
-                    log.warning("%s image skipped for %r: %s", name, topic["topic"], e)
-                    result.setdefault("image_errors", []).append(f"{name}: {e}")
-                    continue
-                generic = not pc.get("subject_hit", False)
-                credit_ = pc["credit"].replace("Photo:", "Representative image:", 1) if generic else pc["credit"]
-                layout, data_ = "photo", dict(base, photo=photo, label="Representative image" if generic else "")
-                origin, cand = name, {"credit": credit_, "page_url": pc["page_url"]}
-                break
         if img is None:   # designed card (layouts above, or the default headline card): render both variants
             variants = cards.render_variants(layout, data_)
             img = variants["wide"]
@@ -447,7 +577,7 @@ def process_article(cfg: Dict[str, Any], article: Dict[str, Any], api=None, dry_
                 variants["square"].save(out_dir / f"{stem}-1080x1080.png")
         credit = cand["credit"]
         framed = credit if (cfg.get("media_layout") == "branded" and origin == "og") else None
-        data, ctype, ext = prepare_upload(img, framed, "PNG" if origin in ("card", "promo") else "JPEG")
+        data, ctype, ext = prepare_upload(img, framed, "PNG" if origin == "card" else "JPEG")
         result.update(image_origin=origin, content_type=ctype, bytes=len(data))
         if dry_run or api is None:
             result.update(image_source=origin, image_credit=credit, image_source_url=cand["page_url"],

@@ -103,11 +103,34 @@ def _words(text: str) -> str:
     return re.sub(r"[-_.]+", " ", text)
 
 
-def candidates(topic: Dict[str, Any]) -> List[Dict[str, Any]]:
+def discovery_pages(topic: Dict[str, Any], fetch_page: Optional[Callable], limit: int = 3) -> List[Dict[str, Any]]:
+    """Pages the discovery feeds pointed at (any portal, not only allowlisted ones): fetched through the SSRF-guarded page fetch, ONLY to look
+    for posters. They are never evidence and never used for text."""
+    if fetch_page is None:
+        return []
+    from .common import registrable_domain
+    from .source_gatherer import extract_images
+    have = {s.get("url") for s in topic.get("sources") or []}
+    out = []
+    for u in list(topic.get("discovery_links") or [])[:limit]:
+        if u in have:
+            continue
+        try:
+            final, html = fetch_page(u)
+            m = re.search(r"<title[^>]*>(.*?)</title>", html, re.I | re.S)
+            og = re.search(r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)', html, re.I)
+            out.append({"url": final, "domain": registrable_domain(final), "publisher": registrable_domain(final), "title": (m.group(1).strip() if m else ""),
+                        "image": og.group(1) if og else None, "images": extract_images(final, html), "from_discovery": True})
+        except Exception as e:
+            log.info("discovery page skipped %s: %s", u[:60], e)
+    return out
+
+
+def candidates(topic: Dict[str, Any], extra_pages: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
     """Image candidates worth downloading: a poster keyword in the file name / alt / caption is REQUIRED (no blind downloads of news photos),
     and declared width/height attributes, when present, must be portrait."""
     out, seen = [], set()
-    for s in topic.get("sources") or []:
+    for s in list(topic.get("sources") or []) + list(extra_pages or []):
         if s.get("from_brief") or not s.get("url"):
             continue
         items = [{"src": s.get("image"), "alt": "", "caption": "", "og": True}] + list(s.get("images") or [])
@@ -133,6 +156,10 @@ def evaluate(cfg: Dict[str, Any], topic: Dict[str, Any], cand: Dict[str, Any], d
         img = load_image(data)
     except Exception as e:
         return None, f"not a usable image ({str(e)[:60]})"
+    from .imgguard import low_information
+    li = low_information(img)
+    if li:
+        return None, f"low-information image: {li}"
     ents = tuple(relevance.entities(topic))
     meta = metadata_text(img)
     fname = filename_of(cand["src"])
@@ -156,12 +183,14 @@ def evaluate(cfg: Dict[str, Any], topic: Dict[str, Any], cand: Dict[str, Any], d
     return img, ""
 
 
-def find(cfg: Dict[str, Any], topic: Dict[str, Any], fetch: Callable, max_bytes: int, hard: bool = False) -> Optional[Dict[str, Any]]:
-    """The first acceptable official promo image of the story's own subject, or None. `fetch(url, max_bytes) -> (bytes, ctype)`."""
+def find(cfg: Dict[str, Any], topic: Dict[str, Any], fetch: Callable, max_bytes: int, hard: bool = False,
+         fetch_page: Optional[Callable] = None) -> Optional[Dict[str, Any]]:
+    """The first POSTER of the story's own subject from ANY page (sources, discovery pages, entertainment portals), or None. Posters are meant
+    to be published (owner decision 2026-12-08); detection still requires a poster. `fetch(url, max_bytes) -> (bytes, ctype)`."""
     if hard or topic.get("category") not in ("entertainment", "sports") or not cfg.get("promo_images", True):
         return None
     tried = 0
-    for cand in candidates(topic):
+    for cand in candidates(topic, discovery_pages(topic, fetch_page)):
         if tried >= MAX_CANDIDATES:
             break
         tried += 1

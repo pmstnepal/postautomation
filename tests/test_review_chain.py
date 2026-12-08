@@ -231,7 +231,7 @@ def test_sensitive_reason_always_leads():
     assert h[0] == "awaiting_owner" and h[1].startswith("Sensitive topic (death signal)")
 
 
-@pytest.mark.parametrize("gate", ["copying", "image_credit"])
+@pytest.mark.parametrize("gate", ["copying"])
 def test_copying_and_image_credit_are_hard(gate):
     b, why = rv.bucket_for(ENV, rep(gates=[G(gate)]))
     assert b == "not_recommended" and "delete it" in why

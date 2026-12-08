@@ -663,7 +663,7 @@ def publish_all(ctx, api=None, env=None) -> Dict[str, Any]:
         if ctx.dry_run:
             (ctx.run_dir / f"preview_{slug}.html").write_text(preview_html(payload, meta), encoding="utf-8")
             results.append({"topic": topic["topic"], "result": "dry_run", "slug": slug, **meta})
-            freshness.record_history(ctx, article, ext, slug, None, True)   # flagged dry_run: never blocks real posts
+            freshness.record_history(ctx, article, ext, slug, None, True, media_items.get(topic["topic"]))   # flagged dry_run: never blocks real posts
             continue
         if api.get_article_by_slug_quiet(slug) is not None:
             mark_posted(state_path, ext, slug, "exists")
@@ -684,7 +684,7 @@ def publish_all(ctx, api=None, env=None) -> Dict[str, Any]:
                          "missing": sorted(sent - got), "extra": sorted(got - sent)} if sent != got or len(api_back) != len(payload["tags"]) else None
             if tag_drift:
                 log.warning("API tags differ from the tags sent for %s: missing %s extra %s", slug, tag_drift["missing"], tag_drift["extra"])
-        freshness.record_history(ctx, article, ext, slug, created.get("id"), False)
+        freshness.record_history(ctx, article, ext, slug, created.get("id"), False, media_items.get(topic["topic"]))
         posted += 1
         by_cat[cat] = by_cat.get(cat, 0) + 1
         results.append({"topic": topic["topic"], "result": "posted", "slug": slug, "id": created.get("id"), **meta,

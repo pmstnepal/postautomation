@@ -440,18 +440,9 @@ def resolve_entry(entry: Dict[str, Any], allow: Dict[str, int], max_tier: int, s
     return tier, real, src_title
 
 
-def extract_source(url: str, html: str, token_cap: int) -> Optional[Dict[str, Any]]:
-    import trafilatura
-    text = trafilatura.extract(html, include_comments=False, include_tables=False, favor_precision=True)
-    machine_translated = False
-    if text:
-        text, machine_translated = strip_disclaimers(text)   # site boilerplate never reaches the writer
-    if not text or len(text) < MIN_TEXT_CHARS:
-        return None
-    meta = trafilatura.extract_metadata(html)
-    soup = BeautifulSoup(html, "lxml")
-    og = soup.find("meta", property="og:image")
-    image = urljoin(url, og["content"]) if og and og.get("content") else None
+def extract_images(url: str, html: str, soup=None) -> List[Dict[str, Any]]:
+    """In-article <img> candidates [{src, alt, caption, w, h}] (max 8, tiny icons skipped)."""
+    soup = soup or BeautifulSoup(html, "lxml")
     images = []
     root = soup.find("article") or soup.body or soup
     for im in root.find_all("img")[:30]:
@@ -464,15 +455,31 @@ def extract_source(url: str, html: str, token_cap: int) -> Optional[Dict[str, An
             w = 0
         if 0 < w < 200:
             continue
-        fig = im.find_parent("figure")
-        cap = fig.find("figcaption").get_text(" ", strip=True) if fig and fig.find("figcaption") else ""
         try:
             h = int(str(im.get("height") or "0").strip("px") or 0)
         except ValueError:
             h = 0
+        fig = im.find_parent("figure")
+        cap = fig.find("figcaption").get_text(" ", strip=True) if fig and fig.find("figcaption") else ""
         images.append({"src": urljoin(url, src), "alt": (im.get("alt") or "")[:200], "caption": cap[:200], "w": w, "h": h})
         if len(images) >= 8:
             break
+    return images
+
+
+def extract_source(url: str, html: str, token_cap: int) -> Optional[Dict[str, Any]]:
+    import trafilatura
+    text = trafilatura.extract(html, include_comments=False, include_tables=False, favor_precision=True)
+    machine_translated = False
+    if text:
+        text, machine_translated = strip_disclaimers(text)   # site boilerplate never reaches the writer
+    if not text or len(text) < MIN_TEXT_CHARS:
+        return None
+    meta = trafilatura.extract_metadata(html)
+    soup = BeautifulSoup(html, "lxml")
+    og = soup.find("meta", property="og:image")
+    image = urljoin(url, og["content"]) if og and og.get("content") else None
+    images = extract_images(url, html, soup)
     return {
         "url": url,
         "domain": registrable_domain(url),

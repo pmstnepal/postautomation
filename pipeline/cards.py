@@ -6,11 +6,12 @@ Fonts: Mukta (SIL OFL, Latin + Devanagari) bundled in assets/fonts. Pillow here 
 shaping is approximate (headlines are English; Nepali only appears when a source title is quoted).
 
 Layouts, chosen from VERIFIED facts only (every string on a card comes from the draft/sources that passed the facts checks):
-  poster  - a promo poster inside our frame (the poster is only scaled, never cropped, tinted or written over)
+  poster  - POSTER AS-IS: blurred/darkened copy of the poster as background, the sharp poster only scaled, headline in a band beside/below
+  collage - 2-4 licensed images (official video thumbnail, Commons/Openverse photos, PD flags) + headline band with every credit
+  photo   - ONE licensed image with a headline band
   number  - BIG NUMBER ("13 crore")
   quote   - a verbatim quote with attribution
   score   - SCORELINE / VERSUS (teams + result; flags only when passed in from Wikimedia PD/CC files)
-  photo   - licensed photo background + dark gradient + headline ("Representative image" label for generic scenes)
   default - headline card with a subtle pattern/gradient (never a plain colour)
 """
 import re
@@ -22,7 +23,6 @@ from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parent.parent
 FONT_DIR = ROOT / "assets" / "fonts"
-LOGO_PATH = ROOT / "assets" / "brand" / "logo.png"     # optional: dropped in by the owner; the wordmark is drawn when absent
 WIDE, SQUARE = (1200, 630), (1080, 1080)
 
 BG_TOP, BG_BOTTOM = (255, 255, 255), (229, 231, 235)          # #ffffff -> #e5e7eb
@@ -111,35 +111,50 @@ def canvas(size: Tuple[int, int]) -> Image.Image:
     return Image.alpha_composite(img.convert("RGBA"), ov).convert("RGB")
 
 
+def badge(img: Image.Image, category: str, xy: Tuple[int, int]) -> Tuple[int, int]:
+    """Category pill at xy -> (width, height)."""
+    d = ImageDraw.Draw(img)
+    label = BADGES.get(category, "NEWS")
+    h = img.size[1]
+    bf = font("bold", max(16, int(h * 0.035)))
+    bw, bh = int(text_w(bf, label) + h * 0.05), int(line_h(bf) + h * 0.022)
+    x, y = xy
+    d.rounded_rectangle([x, y, x + bw, y + bh], radius=bh // 2, fill=BRAND)
+    d.text((x + (bw - text_w(bf, label)) / 2, y + (bh - line_h(bf)) / 2 - 1), label, font=bf, fill=WHITE)
+    return bw, bh
+
+
 def chrome(img: Image.Image, category: str, dark: bool = False) -> Tuple[int, int, int, int]:
-    """Category badge (top-left), PMST wordmark/logo (top-right), accent bar + site name (bottom). -> content box (x0, y0, x1, y1)."""
+    """Category badge (top-left) and a thin brand bar (bottom). NO logo / wordmark / site text (owner decision 2026-12-08: the site shows
+    its own logo). -> content box (x0, y0, x1, y1)."""
     w, h = img.size
     m = int(w * 0.055)
     d = ImageDraw.Draw(img)
-    label = BADGES.get(category, "NEWS")
-    bf = font("bold", max(16, int(h * 0.035)))
-    bw, bh = int(text_w(bf, label) + h * 0.05), int(line_h(bf) + h * 0.022)
-    d.rounded_rectangle([m, m, m + bw, m + bh], radius=bh // 2, fill=BRAND)
-    d.text((m + (bw - text_w(bf, label)) / 2, m + (bh - line_h(bf)) / 2 - 1), label, font=bf, fill=WHITE)
-    ink = WHITE if dark else TEXT
-    if LOGO_PATH.exists():
-        try:
-            logo = Image.open(LOGO_PATH).convert("RGBA")
-            lh = int(h * 0.08)
-            logo = logo.resize((int(logo.width * lh / logo.height), lh))
-            img.paste(logo, (w - m - logo.width, m), logo)
-        except Exception:
-            pass
-    else:
-        wf = font("extrabold", max(18, int(h * 0.04)))
-        tag = "PMST US-Nepal"
-        tw = text_w(wf, tag)
-        d.rectangle([w - m - tw - 16, m + 6, w - m - tw - 10, m + 6 + line_h(wf) - 12], fill=BRAND)      # small accent mark
-        d.text((w - m - tw, m), tag, font=wf, fill=ink)
+    _bw, bh = badge(img, category, (m, m))
     d.rectangle([0, h - 8, w, h], fill=BRAND)                                                                 # thin brand bar
-    sf = font("medium", max(14, int(h * 0.028)))
-    d.text((m, h - 8 - line_h(sf) - int(h * 0.02)), "pmstusnepal.com", font=sf, fill=(WHITE if dark else MUTED))
-    return m, m + bh + int(h * 0.04), w - m, h - 8 - line_h(sf) - int(h * 0.05)
+    return m, m + bh + int(h * 0.04), w - m, h - 8 - int(h * 0.07)
+
+
+def cover(img: Image.Image, size: Tuple[int, int]) -> Image.Image:
+    """Scale to fill `size` and centre-crop (photos only - never used for posters)."""
+    w, h = size
+    sc = max(w / img.width, h / img.height)
+    big = img.convert("RGB").resize((max(w, int(img.width * sc) + 1), max(h, int(img.height * sc) + 1)), Image.LANCZOS)
+    x, y = (big.width - w) // 2, (big.height - h) // 2
+    return big.crop((x, y, x + w, y + h))
+
+
+def blurred_fill(img: Image.Image, size: Tuple[int, int]) -> Image.Image:
+    """Heavily blurred + darkened copy of the image filling the canvas (the poster itself is never touched)."""
+    from PIL import ImageEnhance, ImageFilter
+    bg = cover(img, size).filter(ImageFilter.GaussianBlur(max(12, size[0] // 28)))
+    return ImageEnhance.Brightness(bg).enhance(0.42)
+
+
+def band(img: Image.Image, box: Tuple[int, int, int, int], alpha: int = 235) -> None:
+    ov = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    ImageDraw.Draw(ov).rectangle(box, fill=OVERLAY + (alpha,))
+    img.paste(Image.alpha_composite(img.convert("RGBA"), ov).convert("RGB"))
 
 
 # ---- layouts ----------------------------------------------------------------------------------------------------------------------------------------
@@ -225,59 +240,102 @@ def score_card(size, data) -> Image.Image:
 
 
 def poster_card(size, data) -> Image.Image:
-    """The poster is scaled to fit (never cropped, tinted or written over) and framed; text lives beside it."""
-    img = canvas(size)
-    x0, y0, x1, y1 = chrome(img, data.get("category", ""))
-    d = ImageDraw.Draw(img)
+    """POSTER AS-IS: background = heavily blurred + darkened copy of the poster, the sharp poster placed unaltered (contain-fit, only scaled),
+    headline in its own band BESIDE (wide) or BELOW (square) the poster - text never touches poster pixels."""
+    w, h = size
     poster: Image.Image = data["poster"].convert("RGB")
-    wide = size[0] >= size[1] * 1.2
-    box_w, box_h = (int((x1 - x0) * 0.34), y1 - y0) if wide else (x1 - x0, int((y1 - y0) * 0.55))
-    sc = min(box_w / poster.width, box_h / poster.height)
+    img = blurred_fill(poster, size)
+    d = ImageDraw.Draw(img)
+    m = int(w * 0.045)
+    wide = w >= h * 1.2
+    if wide:
+        box = (m, m, m + int(w * 0.34), h - m - 8)
+        tx0, ty0, tx1, ty1 = box[2] + m, m, w - m, h - m - 8
+    else:
+        box = (m, m, w - m, int(h * 0.60))
+        tx0, ty0, tx1, ty1 = m, box[3] + m, w - m, h - m - 8
+    bw, bh = box[2] - box[0], box[3] - box[1]
+    sc = min(bw / poster.width, bh / poster.height)
     pw, ph = max(1, int(poster.width * sc)), max(1, int(poster.height * sc))
-    pimg = poster.resize((pw, ph), Image.LANCZOS)
-    px, py = x0, y0 + (box_h - ph) // 2 if wide else y0
-    pad = 10
-    d.rectangle([px - pad + 6, py - pad + 8, px + pw + pad + 6, py + ph + pad + 8], fill=BORDER_DARK)       # soft offset shadow
-    d.rectangle([px - pad, py - pad, px + pw + pad, py + ph + pad], fill=WHITE, outline=BORDER_DARK, width=2)
-    img.paste(pimg, (px, py))
-    tx = px + pw + pad + int(size[0] * 0.04) if wide else x0
-    ty = y0 + 6 if wide else py + ph + pad + 24
-    f, lines = fit(data["headline"], "extrabold", x1 - tx, (y1 - ty) * (0.72 if wide else 0.5), int(size[1] * 0.10), 22, 6)
-    y = draw_lines(d, (tx, ty), lines, f, TEXT)
-    d.rectangle([tx, y + 6, tx + int(size[0] * 0.09), y + 12], fill=BRAND)
-    cf = font("medium", max(14, int(size[1] * 0.032)))
-    for l in wrap(data.get("credit", ""), cf, x1 - tx)[:2]:
-        d.text((tx, y1 - line_h(cf) * (2 if len(wrap(data.get("credit", ""), cf, x1 - tx)) > 1 else 1)
-                + (0 if l == wrap(data.get("credit", ""), cf, x1 - tx)[0] else line_h(cf))), l, font=cf, fill=MUTED)
+    px, py = box[0] + (bw - pw) // 2, box[1] + (bh - ph) // 2
+    img.paste(poster.resize((pw, ph), Image.LANCZOS), (px, py))
+    d.rectangle([px - 2, py - 2, px + pw + 1, py + ph + 1], outline=WHITE, width=2)
+    band(img, (tx0 - 18, ty0, tx1 + 18, ty1), 205)
+    d = ImageDraw.Draw(img)
+    bwid, bhei = badge(img, data.get("category", ""), (tx0, ty0 + 14))
+    cf_ = font("medium", max(14, int(h * 0.03)))
+    cap_lines = wrap(data.get("credit", ""), cf_, tx1 - tx0)[:2]
+    cap_h = len(cap_lines) * line_h(cf_)
+    f, lines = fit(data["headline"], "extrabold", tx1 - tx0, ty1 - ty0 - bhei - cap_h - 60, int(h * 0.095), 20, 6)
+    y = draw_lines(d, (tx0, ty0 + bhei + 34), lines, f, WHITE)
+    d.rectangle([tx0, y + 4, tx0 + int(w * 0.08), y + 10], fill=BRAND)
+    for i, l in enumerate(cap_lines):
+        d.text((tx0, ty1 - cap_h - 10 + i * line_h(cf_)), l, font=cf_, fill=(210, 212, 220))
+    d.rectangle([0, h - 8, w, h], fill=BRAND)
+    return img
+
+
+def _cells(n: int, box: Tuple[int, int, int, int], gap: int = 4) -> List[Tuple[int, int, int, int]]:
+    x0, y0, x1, y1 = box
+    w, h = x1 - x0, y1 - y0
+    if n == 1:
+        return [box]
+    if n == 2:
+        hw = (w - gap) // 2
+        return [(x0, y0, x0 + hw, y1), (x0 + hw + gap, y0, x1, y1)]
+    if n == 3:
+        lw = int(w * 0.58)
+        rh = (h - gap) // 2
+        return [(x0, y0, x0 + lw, y1), (x0 + lw + gap, y0, x1, y0 + rh), (x0 + lw + gap, y0 + rh + gap, x1, y1)]
+    hw, hh = (w - gap) // 2, (h - gap) // 2
+    return [(x0, y0, x0 + hw, y0 + hh), (x0 + hw + gap, y0, x1, y0 + hh), (x0, y0 + hh + gap, x0 + hw, y1), (x0 + hw + gap, y0 + hh + gap, x1, y1)]
+
+
+def _headline_band(img: Image.Image, data: Dict[str, Any], top: int) -> None:
+    """Dark band from `top` to the bottom: headline (white) + a caption line with the credits."""
+    w, h = img.size
+    band(img, (0, top, w, h - 8), 240)
+    d = ImageDraw.Draw(img)
+    m = int(w * 0.045)
+    cf_ = font("medium", max(13, int(h * 0.03)))
+    cap = wrap(data.get("caption", ""), cf_, w - 2 * m)[:2]
+    cap_h = len(cap) * line_h(cf_)
+    f, lines = fit(data["headline"], "extrabold", w - 2 * m, (h - 8 - top) - cap_h - 40, int(h * 0.085), 20, 3)
+    y = draw_lines(d, (m, top + 16), lines, f, WHITE)
+    for i, l in enumerate(cap):
+        d.text((m, h - 8 - cap_h - 10 + i * line_h(cf_)), l, font=cf_, fill=(200, 203, 214))
+    d.rectangle([0, h - 8, w, h], fill=BRAND)
+
+
+def collage_card(size, data) -> Image.Image:
+    """2-4 licensed images (official video thumbnail, Commons/Openverse photos, flags) in a grid + headline band with every credit."""
+    w, h = size
+    imgs = [i.convert("RGB") for i in data["images"][:4]]
+    img = Image.new("RGB", size, OVERLAY)
+    top_h = int(h * (0.70 if w >= h * 1.2 else 0.74))
+    for im, cell in zip(imgs, _cells(len(imgs), (0, 0, w, top_h))):
+        img.paste(cover(im, (cell[2] - cell[0], cell[3] - cell[1])), (cell[0], cell[1]))
+    m = int(w * 0.045)
+    badge(img, data.get("category", ""), (m, m))
+    _headline_band(img, data, top_h)
     return img
 
 
 def photo_card(size, data) -> Image.Image:
-    photo: Image.Image = data["photo"].convert("RGB")
+    """SINGLE licensed photo with a headline band (photo cover-fitted above the band)."""
     w, h = size
-    sc = max(w / photo.width, h / photo.height)
-    bg = photo.resize((int(photo.width * sc) + 1, int(photo.height * sc) + 1), Image.LANCZOS)
-    img = bg.crop(((bg.width - w) // 2, (bg.height - h) // 2, (bg.width - w) // 2 + w, (bg.height - h) // 2 + h))
-    ov = Image.new("RGBA", size, (0, 0, 0, 0))
-    od = ImageDraw.Draw(ov)
-    for y in range(h):
-        t = y / (h - 1)
-        a = int(255 * min(0.86, 0.18 + 0.78 * t ** 1.4))
-        od.line([(0, y), (w, y)], fill=OVERLAY + (a,))
-    img = Image.alpha_composite(img.convert("RGBA"), ov).convert("RGB")
-    x0, y0, x1, y1 = chrome(img, data.get("category", ""), dark=True)
-    d = ImageDraw.Draw(img)
-    f, lines = fit(data["headline"], "extrabold", x1 - x0, (y1 - y0) * 0.55, int(h * 0.10), 22, 4)
-    ty = y1 - len(lines) * line_h(f) * 0.98
-    draw_lines(d, (x0, ty), lines, f, WHITE)
-    d.rectangle([x0, ty - 16, x0 + int(w * 0.09), ty - 10], fill=BRAND)
-    if data.get("label"):
-        lf = font("medium", max(14, int(h * 0.03)))
-        d.text((x1 - text_w(lf, data["label"]), y0 - int(h * 0.01)), data["label"], font=lf, fill=WHITE)
+    top_h = int(h * (0.66 if w >= h * 1.2 else 0.72))
+    img = Image.new("RGB", size, OVERLAY)
+    img.paste(cover(data["photo"], (w, top_h)), (0, 0))
+    m = int(w * 0.045)
+    badge(img, data.get("category", ""), (m, m))
+    d = dict(data, caption=" - ".join(x for x in (data.get("label"), data.get("caption")) if x))
+    _headline_band(img, d, top_h)
     return img
 
 
-LAYOUTS = {"default": default_card, "number": number_card, "quote": quote_card, "score": score_card, "poster": poster_card, "photo": photo_card}
+LAYOUTS = {"default": default_card, "number": number_card, "quote": quote_card, "score": score_card, "poster": poster_card,
+           "photo": photo_card, "collage": collage_card}
 
 
 def render(layout: str, data: Dict[str, Any], size: Tuple[int, int] = WIDE) -> Image.Image:

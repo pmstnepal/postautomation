@@ -171,7 +171,14 @@ Env vars `ANTHROPIC_API_KEY` / `YOUTUBE_API_KEY` still override the files for de
 
 ### Post images and YouTube (owner request 2026-12-08)
 
-Image chain (`media.py`, first that succeeds): (1) an OFFICIAL promo/poster of the story's own subject placed unaltered inside our designed frame (credit `Poster: <subject> / via <publisher>`; rejected for agency/photographer credits in alt, caption, file name, EXIF or IPTC, for hard news and for news photos); (1b) an owner-cleared publisher photo; (2) a DESIGNED card from verified facts (big number, verbatim quote, scoreline); (3) a licensed photo background (Wikimedia Commons, Openverse CC0/BY/BY-SA, credited, "Representative image" when generic); (4) the default headline card. Cards (`cards.py`, bundled Mukta OFL fonts, brand palette rules: #4a4a6a text, #fe5252 accents only) are saved as 1200x630 and 1080x1080 under `runs/<id>/cards/`; only the wide one is uploaded (`imageKey`). Entertainment posts also get the official trailer/song via the YouTube Data API (`youtube_embed`, official channel only, <= 2 search calls per run) in the existing `youtubeLink` field. Config: `promo_images`, `openverse`, `youtube_embed`, `youtube_embed_days`. Rules and takedown note: `~/.claude/skills/news-image/SKILL.md`. Never AI images, agency photos or hotlinks.
+Image chain v2 (`media.py`, owner 2026-12-08; no logo, wordmark or site text on any image, only the category badge): (1) POSTER as-is from any page
+(portrait + poster keyword; event/cast/agency/photographer-credited images rejected; blurred copy as background, sharp poster only scaled, headline in a band
+beside/below; credit `Poster: <subject> / via <publisher>`); (1a) shared HANDOUT: the same image (perceptual hash) on >= 2 independent outlets with no agency or
+named-photographer credit anywhere, not for hard news, <= 6 extra fetches (`handout_images`; credit `Image: via <A>, <B>`); (2) COLLAGE of 2-4 allowed images
+(official YouTube thumbnail, Commons/Openverse CC0/BY/BY-SA, PD flags; credit `Images: ...`); (3) a single allowed photo with a headline band; (4) a designed card,
+last resort. Hard news: designed card or a CC photo of a place only. Reviewer (bot posts): an image problem is never a hold reason - a missing/malformed credit is
+added from the media record; a disallowed or missing image is replaced through the same chain and published (`review.repair_images`); users' posts are only flagged.
+Details: `/news-image` skill.
 
 ### Images (`image_policy: licensed_or_card`)
 

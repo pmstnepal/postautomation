@@ -95,7 +95,8 @@ def save_history(path: Path, entries: List[Dict[str, Any]], now: Optional[dateti
     os.replace(tmp, path)
 
 
-def record_history(ctx, article: Dict[str, Any], ext_id: str, slug: str, article_id: Any, dry_run: bool) -> None:
+def record_history(ctx, article: Dict[str, Any], ext_id: str, slug: str, article_id: Any, dry_run: bool,
+                   media: Optional[Dict[str, Any]] = None) -> None:
     topic, draft = article["topic"], article["draft"]
     claims = [str(c.get("text", "")) for c in draft.get("claims", []) if isinstance(c, dict)]
     claim_text = " ".join(claims)
@@ -117,6 +118,9 @@ def record_history(ctx, article: Dict[str, Any], ext_id: str, slug: str, article
     dck = (article.get("verification") or {}).get("date_checks")
     if dck:   # the reviewer tells its model what the pipeline already derived (publication dates, resolved relative dates)
         entry["date_checks"] = {k: dck.get(k) for k in ("source_pub_dates", "relative_in_sources", "conflicts", "article_date")}
+    if media:   # what the image step produced: the reviewer verifies the post's image against it
+        entry["image_origin"] = media.get("image_origin") or media.get("image_source")
+        entry["image_credit"] = media.get("image_credit")
     entry["machine_translated"] = any(s.get("machine_translated") for s in topic.get("sources", []))   # owner can see it
     entry["hard_news"] = bool(source_policy.is_hard(ctx.cfg, topic))   # the reviewer never auto-publishes hard news
     entry["topic_class"] = topic.get("topic_class")

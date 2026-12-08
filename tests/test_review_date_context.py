@@ -18,6 +18,7 @@ SRC = ART["topic"]["sources"][0]
 SENT = next(c["sentence"] for c in REV["model"]["claims"] if c["verdict"] == "contradicted")
 CFG = cfgmod.load_config(None, {})
 CFG["review"]["min_age_minutes"] = 0
+CFG["review"]["repair_images"] = False
 
 
 def srcs():

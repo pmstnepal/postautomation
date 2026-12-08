@@ -213,6 +213,15 @@ token_budget_usd_per_run: 1.0
 # publisher photo, (2) designed story card from VERIFIED facts (big number / quote / scoreline), (3) licensed photo background (Wikimedia
 # Commons, Openverse CC0/BY/BY-SA, credited), (4) designed headline card. Hard news: designed card only. Never AI images or agency photos.
 image_policy: licensed_or_card     # licensed_or_card | none
+media_groups:                     # outlets under common ownership count as ONE for the shared-handout rule (and its reposts too)
+  kantipur: [kathmandupost.com, ekantipur.com, kantipurtv.com, kantipurfm.com]
+  nagarik: [nagariknews.nagariknetwork.com, nagariknetwork.com, myrepublica.nagariknetwork.com, myrepublica.com, nagariknews.com]
+  onlinekhabar: [onlinekhabar.com, english.onlinekhabar.com, ne.onlinekhabar.com]
+  setopati: [setopati.com, en.setopati.com]
+  ratopati: [ratopati.com, english.ratopati.com]
+  himalayan: [thehimalayantimes.com]
+  gorkhapatra: [risingnepaldaily.com, gorkhapatraonline.com]   # state-owned Gorkhapatra Corporation
+handout_images: true               # the same image on >= 2 independent outlets with no agency/photographer credit may be used (credit "Image: via A, B")
 promo_images: true                 # allow official promo/poster images (credited "Poster: <subject> / via <publisher>")
 openverse: true                    # Openverse photo search (CC0 / CC BY / CC BY-SA only) next to Wikimedia Commons
 youtube_embed: true                # entertainment only: official trailer/song via the YouTube Data API (<= 2 search calls per run)
@@ -287,3 +296,4 @@ review:
   shingle_overlap_max: 0.6      # human posts: share of the article's 5-word shingles found in one source -> copying
   max_removed_fraction: 0.3     # bot fix: removing unsourced sentences may drop at most this share of the body text
   corroboration_recency_hours: 168
+  repair_images: true           # bot posts: an image problem is never a hold reason - add/normalise the credit or replace the image (same chain)

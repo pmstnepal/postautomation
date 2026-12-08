@@ -28,7 +28,13 @@ def cfg(**over):
 
 def png_bytes(w=800, h=500, fmt="PNG"):
     buf = io.BytesIO()
-    Image.new("RGB", (w, h), (10, 120, 200)).save(buf, format=fmt)
+    im = Image.new("RGB", (w, h), (10, 120, 200))
+    from PIL import ImageDraw
+    d = ImageDraw.Draw(im)   # textured: the low-information guard rejects flat images
+    for i in range(12):
+        d.rectangle([(i * 61) % (w - 150), (i * 83) % (h - 120), (i * 61) % (w - 150) + 100 + i * 8, (i * 83) % (h - 120) + 80 + i * 6],
+                    fill=((i * 53) % 256, (i * 91 + 40) % 256, (i * 29 + 200) % 256))
+    im.save(buf, format=fmt)
     return buf.getvalue()
 
 
