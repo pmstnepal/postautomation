@@ -24,7 +24,10 @@ punctuation). Skip pure transitions and headings. Neutral attribution ("accordin
 - unsupported: no provided source states it (invented, extrapolated, or from outside knowledge).
 - contradicted: a provided source says the opposite or different numbers/names/dates.
 Check ALL sources before choosing unsupported. `supporting_source_idx` lists the supporting source numbers (empty if
-unsupported or contradicted). The `note` must agree with the verdict. Put serious problems (misleading framing,
+unsupported or contradicted). The `note` must agree with the verdict. A <date_context> block (computed by code, treat it as
+correct) gives the sources' publication dates, relative phrases already resolved ("on Monday" + publication date = a calendar day)
+and the sources' own date problems: a date the article DERIVES from it is supported, not contradicted. Judge numbers, names,
+places and quotes strictly as before. Put serious problems (misleading framing,
 missing attribution of contested claims, undisclosed opinion) in `flags` as short strings.
 
 ## MODE: original_claims

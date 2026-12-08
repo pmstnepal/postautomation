@@ -336,8 +336,22 @@ def remove_disclaimer_sentences(draft: Dict[str, Any]) -> List[str]:
     return removed
 
 
+FILLER_RE = re.compile(r"(?:(?:until|through)\s+(?:\d{1,2}:\d{2}\s*[APap]\.?[Mm]\.?\s+)?(?:on\s+)?)?the (?:cut-?off|stated|said|relevant) day\b", re.I)
+
+
+def repair_filler(draft: Dict[str, Any]) -> List[str]:
+    """'screened until 11:59 PM on the cutoff day' is placeholder filler (a date the writer was told not to state): rephrase it."""
+    out = []
+    for m in list(FILLER_RE.finditer(draft.get("html") or "")):
+        out.append(m.group(0))
+    if out:
+        draft["html"] = FILLER_RE.sub("in its latest weekly report", draft["html"])
+    return out
+
+
 def verify_article(llm, cfg: Dict[str, Any], topic: Dict[str, Any], draft: Dict[str, Any]) -> Dict[str, Any]:
     removed_disclaimers = remove_disclaimer_sentences(draft)
+    repaired_filler = repair_filler(draft)
     tag = prompt_tag()
     user = _verify_user(cfg, topic, draft)
     fu = topic.get("follow_up")
@@ -429,6 +443,8 @@ def verify_article(llm, cfg: Dict[str, Any], topic: Dict[str, Any], draft: Dict[
     fact_block = core_facts.unresolved(fact_findings)
     if fact_block:
         flags.append("facts: " + "; ".join(f["message"] for f in fact_block[:5]))
+    if repaired_filler:
+        flags.append("filler phrase rephrased: " + " | ".join(repaired_filler[:2]))
     if removed_disclaimers:
         flags.append("removed site disclaimer sentence(s): " + " | ".join(r[:60] for r in removed_disclaimers))
     if removed:

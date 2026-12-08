@@ -114,6 +114,9 @@ def record_history(ctx, article: Dict[str, Any], ext_id: str, slug: str, article
         "verification_flags": [str(f) for f in ((article.get("verification") or {}).get("flags") or [])][:20],
     }
     from . import source_policy
+    dck = (article.get("verification") or {}).get("date_checks")
+    if dck:   # the reviewer tells its model what the pipeline already derived (publication dates, resolved relative dates)
+        entry["date_checks"] = {k: dck.get(k) for k in ("source_pub_dates", "relative_in_sources", "conflicts", "article_date")}
     entry["machine_translated"] = any(s.get("machine_translated") for s in topic.get("sources", []))   # owner can see it
     entry["hard_news"] = bool(source_policy.is_hard(ctx.cfg, topic))   # the reviewer never auto-publishes hard news
     entry["topic_class"] = topic.get("topic_class")

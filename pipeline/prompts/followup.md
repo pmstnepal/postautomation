@@ -41,3 +41,7 @@ SINGLE-SOURCE AND NEPALI-SOURCE POSTS (owner rule 2026-12-07)
 - Never write site boilerplate or disclaimers into the article ("automatically translated by AI", "may contain inaccuracies").
 - A weekday written with a date must be consistent; if the source's weekday and date disagree, state neither the weekday nor the
   date in that form (say "in the latest weekly report" or similar).
+
+- If the facts table lists SOURCE DATE PROBLEMS for a date (e.g. "Sunday, December 5" when that date is a Saturday), do not write that
+  weekday or date and do not substitute a resolved date; write "in its latest weekly report" (or similar) and keep every number.
+  Never write placeholder filler such as "on the cutoff day" or "on that day": rephrase naturally or leave the clause out.

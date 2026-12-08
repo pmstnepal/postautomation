@@ -1,0 +1,507 @@
+{
+ "article": {
+  "topic": {
+   "topic": "Kabaddi 5 Nepali film dominates box office with over 13 crores",
+   "search_query": "Kabaddi 5 Nepali film box office",
+   "focus_keyword": "Kabaddi 5 Nepali movie",
+   "tags": [
+    "Nepali movie",
+    "box office",
+    "Nepal cinema",
+    "film"
+   ],
+   "category": "entertainment",
+   "category_fit": 0.75,
+   "topic_class": "culture",
+   "score": 48.0,
+   "reason": "Nepali film commercial success; entertainment fit with a single source.",
+   "discovered_via": [],
+   "discovery_links": [],
+   "sources": [
+    {
+     "url": "https://english.ratopati.com/story/89929/kabaddi-5-dominates-the-box-office-how-much-did-pension-patta-and-batulo-jun-earn",
+     "domain": "ratopati.com",
+     "title": "Kabaddi 5 Dominates Box Office, Earning Over 13 Crores",
+     "publisher": "Rato_pati",
+     "date": "2026-12-07",
+     "author": "Ratopati December",
+     "image": "https://npcdn.ratopati.com/media/news/collage-9_s4xxjbRA2N.webp",
+     "text": "Kabaddi 5 Dominates Box Office, Earning Over 13 Crores\nKathmandu. The dominance of 'Kabaddi 5' at the box office continues. The Film Development Board's box office report, released on Monday, showing the business of Nepali films screened until 11:59 PM on Sunday, December 5, shows 'Kabaddi 5' in the lead. The film has sold 425,671 tickets, earning 13 crore 2 lakh 84 thousand 227 rupees.\nIn the second and third positions on the box office list are 'Pension Patta' and 'Batulo June', both crossing the 10 crore rupee mark. The film 'Pension Patta' has earned 10 crore 38 lakh 27 thousand 388 rupees by selling 365,182 tickets. Similarly, 'Batulo June' has earned 10 crore 35 lakh 85 thousand 824 rupees and 30 paisa by selling 338,641 tickets.\nThe film 'Aabaat Aama 2' also shows a strong presence at the box office. The film has earned 7 crore 1 lakh 73 thousand 32 rupees and 83 paisa by selling 244,378 tickets.\nThe public box office report also includes the business of 'Jalaki', 'Kakakiki', 'Himalayan Gold', and 'Sarathi'. Among them, 'Jalaki' has earned 27 lakh 78 thousand 786 rupees by selling 8,888 tickets, 'Kakakiki' has earned 22 lakh 54 thousand 818 rupees by selling 7,121 tickets, and 'Himalayan Gold' has earned 15 lakh 16 thousand 665 rupees from selling 3,854 tickets. Likewise, 'Sarathi' has earned 10 lakh 25 thousand 230 rupees by selling 3,463 tickets.",
+     "machine_translated": true,
+     "tier": 2
+    }
+   ],
+   "syndication_groups": [],
+   "independent_groups": 1,
+   "fetched_sources": 1,
+   "machine_translated_sources": [
+    "https://english.ratopati.com/story/89929/kabaddi-5-dominates-the-box-office-how-much-did-pension-patta-and-batulo-jun-earn"
+   ],
+   "source_policy_applied": {
+    "category": "entertainment",
+    "rule": "entertainment: 1 trusted or entertainment-tier source",
+    "required": 1,
+    "independent": 1,
+    "single_source": true,
+    "hard": false,
+    "domains": [
+     "ratopati.com"
+    ],
+    "tiers": [
+     2
+    ]
+   }
+  },
+  "draft": {
+   "title": "Kabaddi 5 Nepali movie tops box office with over 13 crore",
+   "excerpt": "The Kabaddi 5 Nepali movie leads the latest Film Development Board box office report, ahead of Pension Patta and Batulo June.",
+   "html": "<p>The <strong>Kabaddi 5 Nepali movie</strong> leads the box office, having earned 13 crore 2 lakh 84 thousand 227 rupees from 425,671 tickets sold, according to a Film Development Board report released on Monday, December 7.</p><p>The report covers the business of Nepali films screened until 11:59 PM on the cutoff day, according to reports from Kathmandu.</p><h2>Other top earners</h2><p>Pension Patta and Batulo June hold the second and third positions, and both have crossed the 10 crore rupee mark.</p><ul><li>Pension Patta: 10 crore 38 lakh 27 thousand 388 rupees from 365,182 tickets.</li><li>Batulo June: 10 crore 35 lakh 85 thousand 824 rupees and 30 paisa from 338,641 tickets.</li><li>Aabaat Aama 2: 7 crore 1 lakh 73 thousand 32 rupees and 83 paisa from 244,378 tickets.</li></ul><h2>Smaller earnings</h2><p>The public report also lists Jalaki, Kakakiki, Himalayan Gold and Sarathi.</p><ul><li>Jalaki: 27 lakh 78 thousand 786 rupees from 8,888 tickets.</li><li>Kakakiki: 22 lakh 54 thousand 818 rupees from 7,121 tickets.</li><li>Himalayan Gold: 15 lakh 16 thousand 665 rupees from 3,854 tickets.</li><li>Sarathi: 10 lakh 25 thousand 230 rupees from 3,463 tickets.</li></ul><p>Reports describe the lead of Kabaddi 5 at the box office as continuing, and Aabaat Aama 2 is also described as showing a strong presence.</p>",
+   "claims": [
+    {
+     "text": "Kabaddi 5 leads the box office list.",
+     "source_idx": 0
+    },
+    {
+     "text": "Kabaddi 5 has earned 13 crore 2 lakh 84 thousand 227 rupees.",
+     "source_idx": 0
+    },
+    {
+     "text": "Kabaddi 5 has sold 425,671 tickets.",
+     "source_idx": 0
+    },
+    {
+     "text": "The Film Development Board released the box office report on Monday, December 7.",
+     "source_idx": 0
+    },
+    {
+     "text": "The report covers Nepali films screened until 11:59 PM.",
+     "source_idx": 0
+    },
+    {
+     "text": "The report was filed from Kathmandu.",
+     "source_idx": 0
+    },
+    {
+     "text": "Pension Patta and Batulo June are in the second and third positions, both crossing the 10 crore rupee mark.",
+     "source_idx": 0
+    },
+    {
+     "text": "Pension Patta has earned 10 crore 38 lakh 27 thousand 388 rupees.",
+     "source_idx": 0
+    },
+    {
+     "text": "Pension Patta has sold 365,182 tickets.",
+     "source_idx": 0
+    },
+    {
+     "text": "Batulo June has earned 10 crore 35 lakh 85 thousand 824 rupees and 30 paisa.",
+     "source_idx": 0
+    },
+    {
+     "text": "Batulo June has sold 338,641 tickets.",
+     "source_idx": 0
+    },
+    {
+     "text": "Aabaat Aama 2 has earned 7 crore 1 lakh 73 thousand 32 rupees and 83 paisa.",
+     "source_idx": 0
+    },
+    {
+     "text": "Aabaat Aama 2 has sold 244,378 tickets.",
+     "source_idx": 0
+    },
+    {
+     "text": "The report also includes Jalaki, Kakakiki, Himalayan Gold and Sarathi.",
+     "source_idx": 0
+    },
+    {
+     "text": "Jalaki has earned 27 lakh 78 thousand 786 rupees from 8,888 tickets.",
+     "source_idx": 0
+    },
+    {
+     "text": "Kakakiki has earned 22 lakh 54 thousand 818 rupees from 7,121 tickets.",
+     "source_idx": 0
+    },
+    {
+     "text": "Himalayan Gold has earned 15 lakh 16 thousand 665 rupees from 3,854 tickets.",
+     "source_idx": 0
+    },
+    {
+     "text": "Sarathi has earned 10 lakh 25 thousand 230 rupees from 3,463 tickets.",
+     "source_idx": 0
+    },
+    {
+     "text": "Kabaddi 5's dominance at the box office continues.",
+     "source_idx": 0
+    },
+    {
+     "text": "Aabaat Aama 2 shows a strong presence at the box office.",
+     "source_idx": 0
+    }
+   ],
+   "seo": {
+    "title": "Kabaddi 5 Nepali movie leads Nepal box office",
+    "description": "The Kabaddi 5 Nepali movie leads the Nepal box office with over 13 crore rupees, ahead of Pension Patta and Batulo June, a report shows.",
+    "focus_keyword": "Kabaddi 5 Nepali movie",
+    "keywords": [
+     "Nepal box office",
+     "Nepali movie",
+     "Pension Patta",
+     "Batulo June",
+     "Film Development Board",
+     "Aabaat Aama 2",
+     "Nepali film industry"
+    ]
+   },
+   "tags": [
+    "Nepal box office",
+    "Nepali movie",
+    "Pension Patta",
+    "Batulo June",
+    "Film Development Board",
+    "Aabaat Aama 2",
+    "Nepali film industry"
+   ],
+   "confidence": 0.85,
+   "insufficient_sources": false,
+   "refusal_reason": "",
+   "problems": [],
+   "language": "en",
+   "seo_retry": "none",
+   "seo_reasons": []
+  },
+  "verification": {
+   "follow_up_rejected": [],
+   "claims": [
+    {
+     "index": 0,
+     "verdict": "supported",
+     "supporting_source_idx": [
+      0
+     ],
+     "note": "Source 0 says Kabaddi 5 is in the lead on the box office list."
+    },
+    {
+     "index": 1,
+     "verdict": "supported",
+     "supporting_source_idx": [
+      0
+     ],
+     "note": "Source 0 gives 13 crore 2 lakh 84 thousand 227 rupees, matching the claim."
+    },
+    {
+     "index": 2,
+     "verdict": "supported",
+     "supporting_source_idx": [
+      0
+     ],
+     "note": "Source 0 gives 425,671 tickets sold, matching the claim."
+    },
+    {
+     "index": 3,
+     "verdict": "supported",
+     "supporting_source_idx": [
+      0
+     ],
+     "note": "Source 0 says the report was released on Monday; the date December 7 comes from the source's date metadata (2026-12-07)."
+    },
+    {
+     "index": 4,
+     "verdict": "supported",
+     "supporting_source_idx": [
+      0
+     ],
+     "note": "Source 0 says the report covers films screened until 11:59 PM."
+    },
+    {
+     "index": 5,
+     "verdict": "supported",
+     "supporting_source_idx": [
+      0
+     ],
+     "note": "Source 0 is datelined Kathmandu."
+    },
+    {
+     "index": 6,
+     "verdict": "supported",
+     "supporting_source_idx": [
+      0
+     ],
+     "note": "Source 0 places Pension Patta and Batulo June second and third, each over 10 crore rupees."
+    },
+    {
+     "index": 7,
+     "verdict": "supported",
+     "supporting_source_idx": [
+      0
+     ],
+     "note": "Source 0 gives 10 crore 38 lakh 27 thousand 388 rupees, matching the claim."
+    },
+    {
+     "index": 8,
+     "verdict": "supported",
+     "supporting_source_idx": [
+      0
+     ],
+     "note": "Source 0 gives 365,182 tickets, matching the claim."
+    },
+    {
+     "index": 9,
+     "verdict": "supported",
+     "supporting_source_idx": [
+      0
+     ],
+     "note": "Source 0 gives 10 crore 35 lakh 85 thousand 824 rupees and 30 paisa, matching the claim."
+    },
+    {
+     "index": 10,
+     "verdict": "supported",
+     "supporting_source_idx": [
+      0
+     ],
+     "note": "Source 0 gives 338,641 tickets, matching the claim."
+    },
+    {
+     "index": 11,
+     "verdict": "supported",
+     "supporting_source_idx": [
+      0
+     ],
+     "note": "Source 0 gives 7 crore 1 lakh 73 thousand 32 rupees and 83 paisa, matching the claim."
+    },
+    {
+     "index": 12,
+     "verdict": "supported",
+     "supporting_source_idx": [
+      0
+     ],
+     "note": "Source 0 gives 244,378 tickets, matching the claim."
+    },
+    {
+     "index": 13,
+     "verdict": "supported",
+     "supporting_source_idx": [
+      0
+     ],
+     "note": "Source 0 lists Jalaki, Kakakiki, Himalayan Gold and Sarathi in the public report."
+    },
+    {
+     "index": 14,
+     "verdict": "supported",
+     "supporting_source_idx": [
+      0
+     ],
+     "note": "Source 0 gives 27 lakh 78 thousand 786 rupees from 8,888 tickets, matching the claim."
+    },
+    {
+     "index": 15,
+     "verdict": "supported",
+     "supporting_source_idx": [
+      0
+     ],
+     "note": "Source 0 gives 22 lakh 54 thousand 818 rupees from 7,121 tickets, matching the claim."
+    },
+    {
+     "index": 16,
+     "verdict": "supported",
+     "supporting_source_idx": [
+      0
+     ],
+     "note": "Source 0 gives 15 lakh 16 thousand 665 rupees from 3,854 tickets, matching the claim."
+    },
+    {
+     "index": 17,
+     "verdict": "supported",
+     "supporting_source_idx": [
+      0
+     ],
+     "note": "Source 0 gives 10 lakh 25 thousand 230 rupees from 3,463 tickets, matching the claim."
+    },
+    {
+     "index": 18,
+     "verdict": "supported",
+     "supporting_source_idx": [
+      0
+     ],
+     "note": "Source 0 says Kabaddi 5's box office dominance continues."
+    },
+    {
+     "index": 19,
+     "verdict": "supported",
+     "supporting_source_idx": [
+      0
+     ],
+     "note": "Source 0 says Aabaat Aama 2 shows a strong presence at the box office."
+    }
+   ],
+   "failing_claims": [],
+   "citation_mismatches": [],
+   "scores": {
+    "accuracy": 95,
+    "attribution": 85,
+    "neutrality": 90,
+    "clarity": 85,
+    "audience_fit": 45
+   },
+   "quality_score": 83.2,
+   "claims_verified": true,
+   "single_source": true,
+   "removed_disclaimers": [],
+   "advisory_notes": [
+    "Article offers no US diaspora or immigration angle for a Nepali diaspora audience",
+    "Body is a near-verbatim restatement of box office figures with little context on culture or community relevance"
+   ],
+   "attribution_repairs": [],
+   "sentence_verdicts": [],
+   "fact_findings": [],
+   "date_checks": {
+    "source_pub_dates": [
+     "2026-12-07 (Monday)"
+    ],
+    "article_date": "2026-12-07",
+    "relative_in_sources": [
+     "\"on Monday\" in a source = Monday, December 7"
+    ],
+    "conflicts": [],
+    "findings": []
+   },
+   "removed_unsupported": [],
+   "date_findings": [
+    {
+     "where": "content",
+     "text": "December 7",
+     "calendar": "AD",
+     "y": null,
+     "m": 12,
+     "d": 7,
+     "ambiguous": false
+    }
+   ],
+   "date_problems": [],
+   "unclaimed": [],
+   "flags": [
+    "Article offers no US diaspora or immigration angle for a Nepali diaspora audience",
+    "Body is a near-verbatim restatement of box office figures with little context on culture or community relevance"
+   ]
+  }
+ },
+ "review": {
+  "model": {
+   "claims": [
+    {
+     "sentence": "The Kabaddi 5 Nepali movie leads the box office, having earned 13 crore 2 lakh 84 thousand 227 rupees from 425,671 tickets sold, according to a Film Development Board report released on Monday, December 7.",
+     "verdict": "contradicted",
+     "supporting_source_idx": [],
+     "note": "Earnings and ticket figures match source 0, but source 0 gives the cutoff as Sunday, December 5 and says the report was released on Monday without naming December 7. December 7 is a Tuesday in that week, so the date conflicts with the source.",
+     "in_body": true
+    },
+    {
+     "sentence": "The report covers the business of Nepali films screened until 11:59 PM on the cutoff day, according to reports from Kathmandu.",
+     "verdict": "supported",
+     "supporting_source_idx": [
+      0
+     ],
+     "note": "Source 0 says films were screened until 11:59 PM on Sunday, December 5, and is datelined Kathmandu.",
+     "in_body": true
+    },
+    {
+     "sentence": "Pension Patta and Batulo June hold the second and third positions, and both have crossed the 10 crore rupee mark.",
+     "verdict": "supported",
+     "supporting_source_idx": [
+      0
+     ],
+     "note": "Source 0 ranks them second and third and says both crossed 10 crore rupees.",
+     "in_body": true
+    },
+    {
+     "sentence": "Pension Patta: 10 crore 38 lakh 27 thousand 388 rupees from 365,182 tickets.",
+     "verdict": "supported",
+     "supporting_source_idx": [
+      0
+     ],
+     "note": "Figures match source 0 exactly.",
+     "in_body": true
+    },
+    {
+     "sentence": "Batulo June: 10 crore 35 lakh 85 thousand 824 rupees and 30 paisa from 338,641 tickets.",
+     "verdict": "supported",
+     "supporting_source_idx": [
+      0
+     ],
+     "note": "Figures match source 0 exactly.",
+     "in_body": true
+    },
+    {
+     "sentence": "Aabaat Aama 2: 7 crore 1 lakh 73 thousand 32 rupees and 83 paisa from 244,378 tickets.",
+     "verdict": "supported",
+     "supporting_source_idx": [
+      0
+     ],
+     "note": "Figures match source 0 exactly.",
+     "in_body": true
+    },
+    {
+     "sentence": "The public report also lists Jalaki, Kakakiki, Himalayan Gold and Sarathi.",
+     "verdict": "supported",
+     "supporting_source_idx": [
+      0
+     ],
+     "note": "Source 0 names these four films in the public box office report.",
+     "in_body": true
+    },
+    {
+     "sentence": "Jalaki: 27 lakh 78 thousand 786 rupees from 8,888 tickets.",
+     "verdict": "supported",
+     "supporting_source_idx": [
+      0
+     ],
+     "note": "Figures match source 0 exactly.",
+     "in_body": true
+    },
+    {
+     "sentence": "Kakakiki: 22 lakh 54 thousand 818 rupees from 7,121 tickets.",
+     "verdict": "supported",
+     "supporting_source_idx": [
+      0
+     ],
+     "note": "Figures match source 0 exactly.",
+     "in_body": true
+    },
+    {
+     "sentence": "Himalayan Gold: 15 lakh 16 thousand 665 rupees from 3,854 tickets.",
+     "verdict": "supported",
+     "supporting_source_idx": [
+      0
+     ],
+     "note": "Figures match source 0 exactly.",
+     "in_body": true
+    },
+    {
+     "sentence": "Sarathi: 10 lakh 25 thousand 230 rupees from 3,463 tickets.",
+     "verdict": "supported",
+     "supporting_source_idx": [
+      0
+     ],
+     "note": "Figures match source 0 exactly.",
+     "in_body": true
+    },
+    {
+     "sentence": "Reports describe the lead of Kabaddi 5 at the box office as continuing, and Aabaat Aama 2 is also described as showing a strong presence.",
+     "verdict": "supported",
+     "supporting_source_idx": [
+      0
+     ],
+     "note": "Source 0 says Kabaddi 5's dominance continues and describes Aabaat Aama 2 as showing a strong presence.",
+     "in_body": true
+    }
+   ],
+   "topic_class": "none",
+   "flags": [
+    "Date error: article gives Monday, December 7 as the report release date, while source 0 gives a Sunday, December 5 cutoff and a Monday release with no December 7 date."
+   ]
+  },
+  "title": "Kabaddi 5 Nepali movie tops box office with over 13 crore",
+  "slug": "kabaddi-5-nepali-movie-tops-box-office-with-over-13-crore-12e559",
+  "created_at": "2026-12-07T23:55:27.821456",
+  "decision_reason": "claims: 1 contradicted sentence(s): 'The Kabaddi 5 Nepali movie leads the box office, having earned 13 crore 2 lakh 84 thousand 227 rupee'"
+ }
+}

@@ -781,10 +781,49 @@ def unresolved(findings: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 # ---- writer facts table ----------------------------------------------------------------------------------------------
 
+DATE_KINDS = ("weekday", "relative_date", "date_plausibility", "date_conflict", "date")
+
+
 def date_checks_notes(c: "Corpus") -> Dict[str, Any]:
     from . import date_checks
     ref = max(c.pub_dates) if c.pub_dates else c.article_date
-    return date_checks.source_date_notes(getattr(c, "source_texts", c.texts), c.pub_dates, ref)
+    notes = date_checks.source_date_notes(getattr(c, "source_texts", c.texts), c.pub_dates, ref)
+    issues = []   # a source's own weekday/date disagreements (e.g. "Sunday, December 5" when Dec 5 is a Saturday)
+    for t in getattr(c, "source_texts", c.texts):
+        for p in weekday_pairs(str(t), ref):
+            if not p["ok"]:
+                issues.append(f'"{p["phrase"]}" (that date is a {p["actual"]})')
+    notes["issues"] = list(dict.fromkeys(issues))[:5]
+    return notes
+
+
+def date_context_lines(c: "Corpus", record: Optional[Dict[str, Any]] = None) -> List[str]:
+    """What the reviewer model is told (computed by code, treat as correct): source publication dates, relative phrases resolved
+    to absolute days, the sources' own date problems and conflicts."""
+    n = date_checks_notes(c)
+    rc = (record or {}).get("date_checks") or {}
+    pubs = n["pub"] or list(rc.get("source_pub_dates") or [])
+    lines = []
+    if pubs:
+        lines.append("source publication dates: " + "; ".join(pubs))
+    for r in (n["relative"] or list(rc.get("relative_in_sources") or [])):
+        lines.append(f"relative phrase resolved by code: {r}")
+    for i in n.get("issues", []):
+        lines.append(f"source date problem (the source itself is inconsistent): {i}")
+    for x in (n["conflicts"] or list(rc.get("conflicts") or [])):
+        lines.append(f"sources disagree on a date: {x}")
+    if lines:
+        lines.append("A date the article derives from these lines (e.g. 'released on Monday' + publication date) is SUPPORTED.")
+    return lines
+
+
+def sentence_date_status(sentence: str, c: "Corpus") -> Tuple[bool, bool, List[Dict[str, Any]]]:
+    """-> (non_date_ok, date_ok, findings) for ONE sentence: numbers, names, places, quotes, times must match the sources exactly
+    (non_date_ok); every date/weekday in it must pass the date checks (date_ok)."""
+    fs = check_fields({"content": sentence}, c, include_dates=True)
+    non_date = [f for f in fs if f["kind"] not in DATE_KINDS and f["severity"] != "translated"]
+    date_f = [f for f in fs if f["kind"] in DATE_KINDS]
+    return not non_date, not date_f, fs
 
 
 def date_check_summary(c: "Corpus", findings: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -812,7 +851,9 @@ def facts_table(sources: List[Dict[str, Any]], max_items: int = 40) -> str:
         else:
             times.append(f'{t["raw"]} (no zone in the source; write it exactly so)')
     notes = date_checks_notes(c)
-    rows = [("SOURCE PUBLICATION DATES", notes["pub"]),
+    rows = [("SOURCE DATE PROBLEMS (the source contradicts itself: do NOT write that weekday/date; say 'in its latest weekly report' "
+             "or leave the date out; never write filler like 'on the cutoff day')", notes.get("issues", [])),
+            ("SOURCE PUBLICATION DATES", notes["pub"]),
             ("RELATIVE DATES IN THE SOURCES, resolved by code (write the absolute date, never 'yesterday'/'today'/'on Monday')", notes["relative"]),
             ("DATE CONFLICTS between sources (say 'Reports differ on the date' or leave the date out)", notes["conflicts"]),
             ("NAMES (source spelling)", names), ("PLACES (source spelling)", places), ("NUMBERS", nums),

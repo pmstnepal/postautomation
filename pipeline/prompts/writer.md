@@ -82,3 +82,7 @@ INSUFFICIENT SOURCES
 - First check that the sources really cover the topic (its film/person/team/event). If they are about something else (a digest, another
   story), return insufficient_sources=true, a one-line refusal_reason, empty html/claims and write NOTHING else. NEVER write an
   article about missing coverage or about the sources themselves. Otherwise insufficient_sources=false and refusal_reason="".
+
+- If the facts table lists SOURCE DATE PROBLEMS for a date (e.g. "Sunday, December 5" when that date is a Saturday), do not write that
+  weekday or date and do not substitute a resolved date; write "in its latest weekly report" (or similar) and keep every number.
+  Never write placeholder filler such as "on the cutoff day" or "on that day": rephrase naturally or leave the clause out.
