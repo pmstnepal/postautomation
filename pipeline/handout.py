@@ -114,13 +114,19 @@ def _outlet_default(domain: str, fetch: Callable, fetch_page: Optional[Callable]
 
 
 def find(cfg: Dict[str, Any], topic: Dict[str, Any], fetch: Callable, max_bytes: int, hard: bool = False,
-         pages: Optional[List[Dict[str, Any]]] = None, fetch_page: Optional[Callable] = None) -> Optional[Dict[str, Any]]:
+         pages: Optional[List[Dict[str, Any]]] = None, fetch_page: Optional[Callable] = None,
+         notes: Optional[List[str]] = None) -> Optional[Dict[str, Any]]:
     """-> {'image', 'credit': 'Image: via A, B', 'page_url'} or None."""
     from .media import load_image
+    def note(msg: str) -> None:
+        if notes is not None:
+            notes.append("handout: " + msg)
     if hard or not cfg.get("handout_images", True):
+        note("not used (hard news or switched off)")
         return None
     cands = candidates(topic, pages)[:4]
     if len({c["domain"] for c in cands}) < 2:
+        note(f"images found on {len({c['domain'] for c in cands})} outlet(s); at least 2 independent outlets needed")
         return None
     budget = [MAX_FETCHES]
     rows = []
@@ -141,6 +147,8 @@ def find(cfg: Dict[str, Any], topic: Dict[str, Any], fetch: Callable, max_bytes:
         if not bad and not (BITS_BAND[0] <= bin(h).count("1") <= BITS_BAND[1]):
             bad = "implausible hash"
         rows.append((c, img, h, bad))
+        if bad:
+            note(f"{c['domain']} image rejected ({bad})")
     for c, img, h, _b in rows:
         group = [r for r in rows if distance(h, r[2]) <= HASH_DISTANCE]
         if any(r[3] for r in group) or _group_keys(group, cfg) < 2:
@@ -152,4 +160,5 @@ def find(cfg: Dict[str, Any], topic: Dict[str, Any], fetch: Callable, max_bytes:
         names = list(dict.fromkeys(r[0]["page"].get("publisher") or r[0]["domain"] for r in group))[:3]
         best = max(group, key=lambda r: r[1].width * r[1].height)
         return {"image": best[1], "credit": "Image: via " + ", ".join(names), "page_url": best[0]["page"]["url"]}
+    note("no image shared by two independent outlets without a credit")
     return None

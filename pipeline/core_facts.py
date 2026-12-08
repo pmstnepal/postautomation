@@ -281,6 +281,10 @@ _LEAD_TOKENS = {"the", "a", "an", "in", "on", "at", "by", "for", "from", "with",
                 "friday", "saturday", "sunday", "january", "february", "march", "april", "may", "june", "july",
                 "august", "september", "october", "november", "december", "update", "nepal", "nepali", "us", "american",
                 "nepalese", "why", "what", "how", "who", "here", "photo", "source", "sources", "to", "of", "not"}
+# capitalised generic words (headings / sentence starts) that are never part of a person's name ("Theme" + "Reports differ ...")
+_GENERIC_CAPS = {"theme", "themes", "report", "reports", "reported", "programme", "program", "award", "awards", "schedule", "overview", "background",
+                 "highlights", "summary", "details", "venue", "lineup", "line-up", "context", "tickets", "ticket", "timing", "timings", "festival",
+                 "update", "updates", "analysis", "reaction", "reactions", "history", "location", "dates", "date", "about", "key", "facts"}
 _GENERIC_ORG = {"valley", "metropolitan", "city", "district", "university", "airport", "council", "committee", "ministry",
                 "government", "municipality", "association", "board", "bank", "court", "police", "hospital", "school",
                 "college", "stadium", "ground", "cricket", "football", "team", "national", "club", "league", "cup",
@@ -319,9 +323,9 @@ def extract_names(text: str) -> List[str]:
     names, t = [], clean_quotes(text)
     for m in _NAME_RE.finditer(t):
         toks = [x for x in (_tok_clean(x) for x in m.group(0).split()) if x]
-        while toks and toks[0].lower().strip(".") in _LEAD_TOKENS:
+        while toks and (toks[0].lower().strip(".") in _LEAD_TOKENS or toks[0].lower() in _GENERIC_CAPS):
             toks.pop(0)
-        while toks and toks[-1].lower().strip(".") in _LEAD_TOKENS:
+        while toks and (toks[-1].lower().strip(".") in _LEAD_TOKENS or (toks[-1].lower() in _GENERIC_CAPS and toks[-1].lower() != "festival")):
             toks.pop()
         roles = [i for i, x in enumerate(toks) if x.lower() in ROLE_WORDS]
         if roles and len(toks) - roles[-1] - 1 >= 2:   # "QFX General Manager Tripti Giri" -> "Tripti Giri"
@@ -535,6 +539,8 @@ def plain_text(html: str) -> str:
     soup = BeautifulSoup(html or "", "lxml")
     for el in soup.select("section.pmst-sources, figure"):
         el.decompose()
+    for el in soup.find_all(["h1", "h2", "h3", "h4", "h5", "h6", "p", "li", "div", "td", "th", "tr", "br", "blockquote", "figcaption"]):
+        el.append(chr(10))   # a heading/paragraph boundary is never part of a name span ("Theme" + "Reports differ ...")
     return soup.get_text(" ")
 
 

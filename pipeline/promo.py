@@ -184,13 +184,20 @@ def evaluate(cfg: Dict[str, Any], topic: Dict[str, Any], cand: Dict[str, Any], d
 
 
 def find(cfg: Dict[str, Any], topic: Dict[str, Any], fetch: Callable, max_bytes: int, hard: bool = False,
-         fetch_page: Optional[Callable] = None) -> Optional[Dict[str, Any]]:
+         fetch_page: Optional[Callable] = None, notes: Optional[List[str]] = None) -> Optional[Dict[str, Any]]:
     """The first POSTER of the story's own subject from ANY page (sources, discovery pages, entertainment portals), or None. Posters are meant
     to be published (owner decision 2026-12-08); detection still requires a poster. `fetch(url, max_bytes) -> (bytes, ctype)`."""
-    if hard or topic.get("category") not in ("entertainment", "sports") or not cfg.get("promo_images", True):
+    why_not = ("hard news" if hard else "not an entertainment/sports story" if topic.get("category") not in ("entertainment", "sports")
+               else "promo_images is off" if not cfg.get("promo_images", True) else "")
+    if why_not:
+        if notes is not None:
+            notes.append(f"poster: not used ({why_not})")
         return None
     tried = 0
-    for cand in candidates(topic, discovery_pages(topic, fetch_page)):
+    cs = candidates(topic, discovery_pages(topic, fetch_page))
+    if not cs and notes is not None:
+        notes.append("poster: no portrait image with poster wording (poster / first look / key art) on the source or discovery pages")
+    for cand in cs:
         if tried >= MAX_CANDIDATES:
             break
         tried += 1
@@ -202,6 +209,8 @@ def find(cfg: Dict[str, Any], topic: Dict[str, Any], fetch: Callable, max_bytes:
         img, why = evaluate(cfg, topic, cand, data)
         if img is None:
             log.info("promo candidate rejected (%s): %s", why, cand["src"][:80])
+            if notes is not None and len(notes) < 8:
+                notes.append(f"poster candidate rejected: {why}")
             continue
         src = cand["source"]
         publisher = src.get("publisher") or src.get("domain") or "the publisher"

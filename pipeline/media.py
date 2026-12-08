@@ -22,7 +22,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from . import cards, promo, source_policy, yt_embed
 from .common import external_id, registrable_domain
-from . import handout, imgguard
+from . import handout, imgguard, photo_fit
 from .source_gatherer import fetch_bytes, fetch_html
 
 log = logging.getLogger(__name__)
@@ -219,7 +219,7 @@ def commons_search(query: str, fetch: Callable = fetch_bytes) -> List[Dict[str, 
     params = {"action": "query", "format": "json", "generator": "search", "gsrnamespace": 6, "gsrlimit": 10,
               "gsrsearch": f"{query} filetype:bitmap", "prop": "imageinfo",
               "iiprop": "url|mime|size|extmetadata", "iiurlwidth": 1600,
-              "iiextmetadatafilter": "LicenseShortName|LicenseUrl|Artist|NonFree|Restrictions"}
+              "iiextmetadatafilter": "LicenseShortName|LicenseUrl|Artist|NonFree|Restrictions|ImageDescription|ObjectName|Categories|DateTimeOriginal|DateTime"}
     data, _ = fetch(f"{COMMONS_API}?{urlencode(params, quote_via=quote)}", 2_000_000, ua=COMMONS_UA)
     pages = (json.loads(data).get("query") or {}).get("pages") or {}
     out = []
@@ -292,14 +292,22 @@ def short_credit(credit: str) -> str:
     return c.replace("via Wikimedia Commons", "Wikimedia Commons").replace(", via Openverse", " / Openverse")[:90]
 
 
+def _strip_tags(html: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html or "")).strip()
+
+
 def commons_infos(query: str, fetch: Callable = fetch_bytes, limit: int = 3) -> List[Dict[str, Any]]:
     out = []
     for info in commons_search(query, fetch):
         credit = commons_credit(info)
         url = info.get("thumburl") or info.get("url")
         if credit and url and info.get("mime") in ("image/jpeg", "image/png", "image/webp") and int(info.get("width") or 0) >= MIN_WIDTH:
+            fname = unquote(str(info.get("descriptionurl") or url).rsplit("/", 1)[-1])
+            cats = _meta(info, "Categories").replace("|", " ; ")
             out.append({"image_url": url, "credit": credit, "page_url": info.get("descriptionurl") or url, "ua": COMMONS_UA,
-                        "origin": "commons", "title": str(info.get("descriptionurl") or url)})
+                        "origin": "commons", "title": str(info.get("descriptionurl") or url),
+                        "text": f"{fname} {_strip_tags(_meta(info, 'ImageDescription'))} {_strip_tags(_meta(info, 'ObjectName'))}", "cats": cats,
+                        "taken": _meta(info, "DateTimeOriginal") or ""})
             if len(out) >= limit:
                 break
     return out
@@ -313,8 +321,10 @@ def openverse_infos(query: str, fetch: Callable = fetch_bytes, limit: int = 3) -
         credit = openverse_credit(r)
         url = r.get("url")
         if credit and url and int(r.get("width") or 0) >= MIN_WIDTH and urlparse(url).scheme == "https":
+            tags = " ".join(str(t.get("name") if isinstance(t, dict) else t) for t in (r.get("tags") or []))
             out.append({"image_url": url, "credit": credit, "page_url": r.get("foreign_landing_url") or url, "ua": COMMONS_UA,
-                        "origin": "openverse", "title": f"{r.get('title') or ''} {url}"})
+                        "origin": "openverse", "title": f"{r.get('title') or ''} {url}",
+                        "text": f"{r.get('title') or ''} {tags} {unquote(url.rsplit('/', 1)[-1])}", "taken": str(r.get("created_on") or "")[:10]})
             if len(out) >= limit:
                 break
     return out
@@ -348,7 +358,7 @@ def _load(fetch: Callable, info: Dict[str, Any]) -> Optional[Image.Image]:
 
 
 def build_pool(cfg: Dict[str, Any], topic: Dict[str, Any], fetch: Callable, hard: bool, yt: Optional[Dict[str, str]],
-               limit: int = 4) -> List[Dict[str, Any]]:
+               limit: int = 4, notes: Optional[List[str]] = None) -> List[Dict[str, Any]]:
     """-> [{image, credit, short, page_url, origin, subject_hit}] (<= limit). Hard news: photos of PLACES only, no thumbnail, no people."""
     from . import core_facts, relevance
     pool: List[Dict[str, Any]] = []
@@ -372,23 +382,50 @@ def build_pool(cfg: Dict[str, Any], topic: Dict[str, Any], fetch: Callable, hard
     text = f"{topic.get('topic', '')} {topic.get('search_query', '')}"
     places = list(dict.fromkeys(d for _c, d in core_facts.find_places(text)))
     ents = [] if hard else [e.title() for e in relevance.entities(topic)]
-    queries = (ents + places)[:4] or ([] if hard else commons_queries(str(topic.get("topic", "")))[:2])   # generic fallback: keyword query
+    terms = [] if hard else photo_fit.story_terms(topic)[:2]
+    combos = [f"{pl} {t}" for pl in places[:1] for t in terms]          # "Kathmandu summit": story-specific before the bare place
+    queries = (ents + combos + places)[:5] or ([] if hard else commons_queries(str(topic.get("topic", "")))[:2])   # generic fallback
     ov_left = 2 if cfg.get("openverse", True) else 0
+    cands: List[Tuple[Dict[str, Any], bool, Dict[str, Any]]] = []
+    seen_c: set = set()
+
+    def consider(infos: List[Dict[str, Any]], q: str) -> None:
+        for info in infos:
+            if info["image_url"] in seen_c:
+                continue
+            seen_c.add(info["image_url"])
+            fit_ = photo_fit.assess(topic, info.get("text") or info.get("title") or "", info.get("taken") or "", info.get("cats") or "")
+            if not fit_["ok"]:
+                if notes is not None:
+                    notes.append(f"photo skipped ({info['origin']} {info['page_url'][-60:]}): {fit_['why']}")
+                continue
+            cands.append((info, q.lower() in info["title"].lower().replace("_", " "), fit_))
     for q in queries:
-        if len(pool) >= limit:
+        if len(cands) >= 12 or (len(cands) >= 6 and any(c[2]["neutral"] for c in cands)):
             break
         try:
-            for info in commons_infos(q, fetch):
-                add(info, q.lower() in info["title"].lower().replace("_", " "))
+            consider(commons_infos(q, fetch, 6), q)
         except Exception as e:
             log.info("commons pool query %r failed: %s", q, e)
-        if len(pool) < 2 and ov_left:
+        if sum(1 for c in cands if c[2]["story"] >= 1) < 2 and ov_left:
             ov_left -= 1
             try:
-                for info in openverse_infos(q, fetch):
-                    add(info, q.lower() in info["title"].lower())
+                consider(openverse_infos(q, fetch, 6), q)
             except Exception as e:
                 log.info("openverse pool query %r failed: %s", q, e)
+    story = sorted([c for c in cands if c[2]["story"] >= max(1, c[2]["need"]) and not hard], key=lambda c: -c[2]["story"])
+    story = story[:1] + [c for c in story[1:] if c[2]["story"] >= 2 or c[2]["neutral"]]   # only the MAIN tile may rest on a single story term
+    neutral = [c for c in cands if c[2]["neutral"] and c not in story]
+    if story or pool:           # a MAIN tile that matches the story (or an official thumbnail), then neutral skyline/landscape fillers
+        order = story + neutral
+    else:                       # no story-specific photo: ONE neutral skyline/landscape, or none at all (designed card)
+        order = neutral[:1]
+        if not order and notes is not None:
+            notes.append("no photo matched a story-specific term beyond the place name: designed card instead")
+    for info, hit, _f in order:
+        if len(pool) >= limit:
+            break
+        add(info, hit and _f["story"] >= 1)
     if topic.get("category") == "sports" and not hard and len(pool) < limit:   # team / country flags (public domain only)
         from . import cards
         m = cards._RESULT.search(str(topic.get("topic", ""))) or cards._VS.search(str(topic.get("topic", "")))
@@ -519,7 +556,7 @@ def process_article(cfg: Dict[str, Any], article: Dict[str, Any], api=None, dry_
         origin, cand, img, layout, data_ = "card", {"credit": None, "page_url": None}, None, "default", dict(base)
         # 1. official promo/poster of the story's own subject, inside our frame (never altered)
         try:
-            pr = promo.find(cfg, topic, fetch, MAX_FETCH_BYTES, hard, fetch_page or fetch_html)
+            pr = promo.find(cfg, topic, fetch, MAX_FETCH_BYTES, hard, fetch_page or fetch_html, result.setdefault("image_notes", []))
         except Exception as e:
             log.warning("promo search skipped for %r: %s", topic["topic"], e)
             pr = None
@@ -529,7 +566,8 @@ def process_article(cfg: Dict[str, Any], article: Dict[str, Any], api=None, dry_
         # 1a. shared handout: the same image on >= 2 independent outlets, no agency / photographer credit (not hard news)
         if layout == "default" and not hard:
             try:
-                ho = handout.find(cfg, topic, fetch, MAX_FETCH_BYTES, hard, promo.discovery_pages(topic, fetch_page or fetch_html), fetch_page or fetch_html)
+                ho = handout.find(cfg, topic, fetch, MAX_FETCH_BYTES, hard, promo.discovery_pages(topic, fetch_page or fetch_html), fetch_page or fetch_html,
+                                 result.setdefault("image_notes", []))
             except Exception as e:
                 log.warning("handout search skipped for %r: %s", topic["topic"], e)
                 ho = None
@@ -550,7 +588,9 @@ def process_article(cfg: Dict[str, Any], article: Dict[str, Any], api=None, dry_
                 result.setdefault("image_errors", []).append(f"og: {e}")
         # 2. COLLAGE (2-4 allowed images) or a SINGLE licensed photo with a headline band; never publisher/agency/staff photos
         if img is None and layout == "default" and cfg.get("image_policy") != "none":
-            pool = build_pool(cfg, topic, fetch, hard, yt, 4)
+            img_notes: List[str] = []
+            pool = build_pool(cfg, topic, fetch, hard, yt, 4, img_notes)
+            result.setdefault("image_notes", []).extend(img_notes[:8])
             if len(pool) >= 2:
                 caption = "Images: " + "; ".join(p["short"] for p in pool)
                 layout, data_ = "collage", dict(base, images=[p["image"] for p in pool], caption=caption)

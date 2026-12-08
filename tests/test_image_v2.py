@@ -315,3 +315,82 @@ def test_replacement_is_generated_only_after_age_gate_and_verified_after_put(tmp
     api2.put_article = lambda i, body: orig(i, {k: v for k, v in body.items() if k != "imageKey"})
     r2 = rv.review_article(env2, "b2")
     assert not r2.get("published") and "imageKey" in r2["decision_reason"], r2["decision_reason"]
+
+
+# ---- photo suitability (run 20261208T153121Z: a "HASHISH GANJA SHOP" street scene on a government summit post) ------------------------------
+from pipeline import photo_fit  # noqa: E402
+
+SUMMIT = {"topic": "Nepal Infrastructure Summit 2026 in Kathmandu", "search_query": "Nepal Infrastructure Summit Kathmandu", "category": "nepal-news",
+          "focus_keyword": "infrastructure summit"}
+
+
+@pytest.mark.parametrize("text,taken", [
+    ("Kathmandu Hashish Ganja shop sign Freak Street.jpg", ""),
+    ("Street scene Kathmandu | Categories: Cannabis in Nepal", ""),
+    ("Kathmandu street, 1972, black and white", "1972:01:01"),
+    ("Kathmandu skyline", "1985:03:03"),
+    ("Thamel shop signboard Kathmandu", ""),
+    ("Kathmandu bar and nightclub", ""),
+    ("Nude statue Kathmandu", ""),
+    ("Kathmandu riot police clash", ""),
+])
+def test_unsuitable_photos_are_rejected(text, taken):
+    assert not photo_fit.assess(SUMMIT, text, taken)["ok"]
+
+
+def test_suitable_and_story_terms_and_waivers():
+    a = photo_fit.assess(SUMMIT, "Infrastructure Summit venue Kathmandu 2023 conference hall", "2023:05:01")
+    assert a["ok"] and a["story"] >= 1
+    b = photo_fit.assess(SUMMIT, "Kathmandu skyline panorama", "2020:01:01")
+    assert b["ok"] and b["story"] == 0 and b["neutral"]
+    drug_story = dict(SUMMIT, topic="Police seize cannabis in Kathmandu")
+    assert photo_fit.assess(drug_story, "cannabis plants Kathmandu", "2020:01:01")["ok"]       # the story itself is about it
+
+
+def _pool(infos_by_query, topic=SUMMIT):
+    files = {}
+    for infos in infos_by_query:
+        for i in infos:
+            files[i["image_url"]] = jpg(hash(i["image_url"]) % 50 + 1)
+    out = []
+    import pipeline.media as m
+    old = (m.commons_infos, m.openverse_infos)
+    m.commons_infos = lambda q, fetch=None, limit=3: infos_by_query[0]
+    m.openverse_infos = lambda q, fetch=None, limit=3: []
+    notes = []
+    try:
+        pool = m.build_pool({"openverse": False}, topic, lambda u, mx, **k: (files[u], "image/jpeg"), False, None, 4, notes)
+    finally:
+        m.commons_infos, m.openverse_infos = old
+    return pool, notes
+
+
+def info(name, text, taken="2022:01:01"):
+    return {"image_url": f"https://upload.wikimedia.org/{name}.jpg", "credit": f"Photo: {name}, CC BY-SA 4.0, via Wikimedia Commons", "page_url": f"https://commons.wikimedia.org/wiki/File:{name}.jpg",
+            "ua": None, "origin": "commons", "title": name, "text": text, "taken": taken}
+
+
+def test_pool_never_uses_the_hashish_shop_and_main_tile_needs_a_story_term():
+    shop = info("Shop", "Hashish Ganja Shop Kathmandu street", "1975:01:01")
+    sky = info("Sky", "Kathmandu skyline panorama")
+    venue = info("Venue", "Infrastructure Summit venue Kathmandu")
+    pool, notes = _pool([[shop, sky, venue]])
+    assert [p["origin"] for p in pool] and all("Shop" not in p["credit"] for p in pool)
+    assert "Venue" in pool[0]["credit"] and pool[0]["subject_hit"] is not None
+    assert any("drugs" in n for n in notes)
+    # no story-specific photo: ONE neutral skyline, never a collage of place photos
+    pool, _ = _pool([[shop, sky, info("Sky2", "Kathmandu valley panorama")]])
+    assert len(pool) == 1 and "Sky" in pool[0]["credit"]
+    # nothing neutral either: no photo at all (designed card)
+    pool, notes = _pool([[shop, info("Plain", "Kathmandu street people")]])
+    assert pool == [] and any("designed card" in n for n in notes)
+
+
+def test_image_notes_explain_why_no_poster_or_handout():
+    from tests.test_image_cards import article, source, topic as mk_topic
+    t = mk_topic(topic="Nepali films slow box office collections", search_query="Nepali films box office",
+                 sources=[source(images=[{"src": "https://x.com/a.jpg", "alt": "scene", "caption": "", "w": 800, "h": 500}]), source(url="https://other.com/2")])
+    item = media.process_article(cfgmod.load_config(None, {}, env={}), article(t, "Nepali films slow box office collections", "<p>x</p>"), None, True,
+                                 lambda u, mx, **k: (_ for _ in ()).throw(RuntimeError("offline")))
+    notes = " | ".join(item.get("image_notes") or [])
+    assert "poster:" in notes and "handout:" in notes, notes

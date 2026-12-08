@@ -278,7 +278,7 @@ def test_og_not_fetched_when_domain_not_cleared():
 
 
 def _info(lic, artist, nonfree="", restr="", mime="image/jpeg", width=2000, name="F"):
-    ext = {"LicenseShortName": {"value": lic}, "Artist": {"value": artist}}
+    ext = {"LicenseShortName": {"value": lic}, "Artist": {"value": artist}, "ImageDescription": {"value": "City skyline panorama"}}
     if lic.upper().startswith("CC BY"):
         ext["LicenseUrl"] = {"value": "https://creativecommons.org/licenses/by-sa/4.0"}
     if nonfree:

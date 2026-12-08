@@ -243,7 +243,7 @@ def test_chain_commons_photo_is_labelled_representative_and_credited(monkeypatch
               sources=[source(text="The Nepali film festival opens in Dallas.", title="Dallas")])
     info = {"image_url": "https://upload.wikimedia.org/x.jpg", "ua": "ua", "origin": "commons", "title": "x.jpg",
             "credit": "Photo: Jane Doe, CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0), via Wikimedia Commons",
-            "page_url": "https://commons.wikimedia.org/wiki/File:X.jpg"}
+            "page_url": "https://commons.wikimedia.org/wiki/File:X.jpg", "text": "Dallas skyline panorama", "taken": "2019:05:01"}
     monkeypatch.setattr(media, "commons_infos", lambda q, fetch=None, limit=3: [info])
     monkeypatch.setattr(media, "openverse_infos", lambda q, fetch=None, limit=3: [])
     item = media.process_article(C, article(t, "Nepali film festival opens in Dallas", "<p>x</p>"), None, True,
