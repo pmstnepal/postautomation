@@ -71,20 +71,31 @@ HEADLINES = ["Kabaddi 5 Nepali movie tops box office with over 13 crore", "рдире
 
 def layout_data(layout, headline):
     base = {"headline": headline, "category": "entertainment"}
-    return {"theme": dict(base, icons=["clapperboard", "film", "ticket"], subject="Kabaddi 5"), "default": base, "number": dict(base, number="13", unit="crore"),
+    fixtures = {"theme": dict(base, icons=["clapperboard", "film", "ticket"], subject="Kabaddi 5"), "default": base, "number": dict(base, number="13", unit="crore"),
             "quote": dict(base, quote="There were only five to ten people in the shows they were given.", attribution="Tripti Giri"),
             "score": dict(base, category="sports", team_a="Nepal", team_b="Uganda", result="won by 66 runs"),
             "poster": dict(base, poster=Image.new("RGB", (600, 900), (10, 160, 60)), credit="Poster: Kabaddi 5 / via Ratopati English"),
             "photo": dict(base, photo=Image.new("RGB", (900, 600), (80, 120, 200)), label="Representative image", caption="Jane Doe, CC BY-SA 4.0"),
             "collage": dict(base, images=[Image.new("RGB", (900, 600), c) for c in ((80, 120, 200), (200, 120, 80), (60, 160, 90), (150, 90, 180))],
-                            caption="Images: Official Channel / YouTube; Jane Doe, CC BY-SA 4.0 / Wikimedia Commons; Flag of Nepal, Public domain")}[layout]
+                            caption="Images: Official Channel / YouTube; Jane Doe, CC BY-SA 4.0 / Wikimedia Commons; Flag of Nepal, Public domain")}
+    fixtures["illustration"] = fixtures["photo"]
+    return fixtures[layout]
 
 
 @pytest.mark.parametrize("layout", list(cards.LAYOUTS))
 @pytest.mark.parametrize("headline", HEADLINES)
 def test_every_layout_renders_both_sizes_without_error(layout, headline):
     v = cards.render_variants(layout, layout_data(layout, headline))
-    assert v["wide"].size == (1200, 630) and v["square"].size == (1080, 1080)
+    strip = cards.STRIP_HEIGHT
+    heights = {
+        "poster": (1500 + strip, 1350 + strip),
+        "photo": (800 + strip, 720 + strip),
+        "illustration": (800 + strip, 720 + strip),
+        "collage": (675 + strip, 608 + strip),
+        "theme": (630 + strip, 1080 + strip),
+    }
+    wide, social = heights.get(layout, (630, 1080))
+    assert v["wide"].size == (1200, wide) and v["square"].size == (1080, social)
     for im in v.values():
         assert max(ImageStat.Stat(im).stddev) > 12            # designed, not a flat colour
 
@@ -103,16 +114,50 @@ def test_brand_palette_rules():
     assert brand_share < 0.08                                                                                   # #fe5252 is an accent only
 
 
-def test_poster_is_never_altered_or_written_over():
-    poster = Image.new("RGB", (600, 900), (10, 160, 60))
-    d = ImageDraw.Draw(poster)
-    d.rectangle([100, 100, 500, 800], fill=(200, 30, 200))
-    im = cards.render("poster", {"headline": "Kabaddi 5", "category": "entertainment", "poster": poster, "credit": "Poster: X / via Y"})
-    # find the framed poster: its centre colour and its left-top inner colour survive exactly
-    found = [(x, y) for x in range(40, 420, 7) for y in range(120, 560, 7) if im.getpixel((x, y)) == (200, 30, 200)]
-    assert found and any(im.getpixel((x, y)) == (200, 30, 200) for x, y in found[:5])
-    xs = [x for x, _ in found]
-    assert max(xs) < 450                                                  # nothing of the poster leaks into the text half
+@pytest.mark.parametrize("layout", ["photo", "illustration"])
+def test_full_frame_16_by_9(layout):
+    photo = Image.open(io.BytesIO(png((1600, 900))))
+    result = cards.render_variants(layout, {"photo": photo})
+    for variant, width, height in (("wide", 1200, 675), ("square", 1080, 608)):
+        frame = result[variant]
+        assert frame.size == (width, height + cards.STRIP_HEIGHT)
+        assert frame.crop((0, 0, width, height)).tobytes() == photo.resize((width, height), Image.LANCZOS).tobytes()
+
+
+@pytest.mark.parametrize("layout", ["photo", "poster", "collage", "illustration", "theme"])
+def test_photo_and_theme_strip_text(layout, monkeypatch):
+    data = layout_data(layout, "Headline that must not appear")
+    drawn = []
+    draw_text = ImageDraw.ImageDraw.text
+
+    def record_text(draw, xy, value, *args, **kwargs):
+        drawn.append((xy, value))
+        return draw_text(draw, xy, value, *args, **kwargs)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", record_text)
+    frame = cards.render(layout, data)
+    top = frame.height - cards.STRIP_HEIGHT
+    if layout == "theme":
+        assert "Kabaddi 5" in [value for _, value in drawn]
+        assert all(y < top for (_, y), _ in drawn)
+    else:
+        assert len(drawn) == 1
+        (x, y), value = drawn[0]
+        assert x == 24 and top <= y < frame.height
+        assert value.endswith(data.get("credit") or data["caption"])
+        assert frame.crop((24, top, frame.width - 24, frame.height - cards.BRAND_LINE_HEIGHT)).getcolors(1000) != [
+            ((frame.width - 48) * (cards.STRIP_HEIGHT - cards.BRAND_LINE_HEIGHT), cards.STRIP_COLOR)
+        ]
+    assert all(value != data["headline"] for _, value in drawn)
+
+
+
+def test_long_credit_is_shortened_to_fit(monkeypatch):
+    drawn = []
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", lambda self, xy, value, **kwargs: drawn.append(value))
+    cards.render("photo", {"photo": Image.new("RGB", (16, 9)), "credit": "Long source credit " * 100})
+    assert len(drawn) == 1 and drawn[0].endswith("\u2026")
+    assert cards.text_w(cards.font("medium", 16), drawn[0]) <= 1200 - 48
 
 
 # ---- layouts are chosen from VERIFIED facts only -------------------------------------------------------------------------------------------------
@@ -217,8 +262,8 @@ def test_chain_promo_first_inside_the_frame_with_credit(tmp_path):
     item = media.process_article(C, article(t), None, True, fetch_stub({POSTER["src"]: png()}), out_dir=tmp_path)
     assert item["image_source"] == "promo" and item["card_layout"] == "poster"
     assert item["image_credit"] == "Poster: Kabaddi 5 / via Ratopati English"
-    wide, square = list(tmp_path.glob("*-1200x630.png")), list(tmp_path.glob("*-1080x1080.png"))
-    assert len(wide) == 1 and Image.open(wide[0]).size == (1200, 630) and Image.open(square[0]).size == (1080, 1080)
+    wide, square = list(tmp_path.glob("*-1200x1538.png")), list(tmp_path.glob("*-1080x1388.png"))
+    assert len(wide) == 1 and Image.open(wide[0]).size == (1200, 1538) and Image.open(square[0]).size == (1080, 1388)
 
 
 def test_chain_designed_number_card_then_photo_then_default(tmp_path):

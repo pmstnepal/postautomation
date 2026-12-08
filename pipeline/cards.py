@@ -6,9 +6,9 @@ Fonts: Mukta (SIL OFL, Latin + Devanagari) bundled in assets/fonts. Pillow here 
 shaping is approximate (headlines are English; Nepali only appears when a source title is quoted).
 
 Layouts, chosen from VERIFIED facts only (every string on a card comes from the draft/sources that passed the facts checks):
-  poster  - POSTER AS-IS: blurred/darkened copy of the poster as background, the sharp poster only scaled, headline in a band beside/below
-  collage - 2-4 licensed images (official video thumbnail, Commons/Openverse photos, PD flags) + headline band with every credit
-  photo   - ONE licensed image with a headline band
+  poster  - full poster with a source strip below
+  collage - 2-4 licensed images (official video thumbnail, Commons/Openverse photos, PD flags) with a source strip below
+  photo   - one full image with a source strip below
   number  - BIG NUMBER ("13 crore")
   quote   - a verbatim quote with attribution
   score   - SCORELINE / VERSUS (teams + result; flags only when passed in from Wikimedia PD/CC files)
@@ -30,7 +30,9 @@ TEXT, MUTED = (74, 74, 106), (107, 114, 128)                  # #4a4a6a, #6b7280
 BORDER, BORDER_DARK = (229, 231, 235), (209, 213, 219)        # #e5e7eb, #d1d5db
 BRAND, BRAND_HOVER = (254, 82, 82), (255, 107, 107)           # #fe5252, #ff6b6b
 WHITE = (255, 255, 255)
-OVERLAY = (45, 45, 64)                                        # the text colour darkened for photo overlays
+STRIP_COLOR = (44, 44, 60)
+STRIP_HEIGHT = 38
+BRAND_LINE_HEIGHT = 3
 WEIGHTS = {"regular": "Mukta-Regular.ttf", "medium": "Mukta-Medium.ttf", "bold": "Mukta-Bold.ttf", "extrabold": "Mukta-ExtraBold.ttf"}
 BADGES = {"entertainment": "ENTERTAINMENT", "sports": "SPORTS", "nepal-news": "NEWS", "housing-rental": "COMMUNITY"}
 
@@ -136,7 +138,7 @@ def chrome(img: Image.Image, category: str, dark: bool = False) -> Tuple[int, in
 
 
 def cover(img: Image.Image, size: Tuple[int, int]) -> Image.Image:
-    """Scale to fill `size` and centre-crop (photos only - never used for posters)."""
+    """Scale to fill and centre-crop the background copy."""
     w, h = size
     sc = max(w / img.width, h / img.height)
     big = img.convert("RGB").resize((max(w, int(img.width * sc) + 1), max(h, int(img.height * sc) + 1)), Image.LANCZOS)
@@ -149,12 +151,6 @@ def blurred_fill(img: Image.Image, size: Tuple[int, int]) -> Image.Image:
     from PIL import ImageEnhance, ImageFilter
     bg = cover(img, size).filter(ImageFilter.GaussianBlur(max(12, size[0] // 28)))
     return ImageEnhance.Brightness(bg).enhance(0.42)
-
-
-def band(img: Image.Image, box: Tuple[int, int, int, int], alpha: int = 235) -> None:
-    ov = Image.new("RGBA", img.size, (0, 0, 0, 0))
-    ImageDraw.Draw(ov).rectangle(box, fill=OVERLAY + (alpha,))
-    img.paste(Image.alpha_composite(img.convert("RGBA"), ov).convert("RGB"))
 
 
 # ---- layouts ----------------------------------------------------------------------------------------------------------------------------------------
@@ -239,40 +235,52 @@ def score_card(size, data) -> Image.Image:
     return img
 
 
+def _contain(image: Image.Image, size: Tuple[int, int]) -> Image.Image:
+    scale = min(size[0] / image.width, size[1] / image.height)
+    return image.resize((max(1, round(image.width * scale)), max(1, round(image.height * scale))), Image.LANCZOS)
+
+
+def _full_frame(image: Image.Image, width: int) -> Image.Image:
+    image = image.convert("RGB")
+    height = max(1, round(image.height * width / image.width))
+    cap = width * 5 // 4
+    if image.height * width <= cap * image.width:
+        return image.resize((width, height), Image.LANCZOS)
+    size = (width, cap)
+    background = blurred_fill(image, size)
+    fitted = _contain(image, size)
+    background.paste(fitted, ((width - fitted.width) // 2, (cap - fitted.height) // 2))
+    return background
+
+
+def _draw_source_strip(img: Image.Image, credit: str) -> None:
+    w, h = img.size
+    top = h - STRIP_HEIGHT
+    d = ImageDraw.Draw(img)
+    d.rectangle((0, top, w - 1, h - 1), fill=STRIP_COLOR)
+    d.rectangle((0, h - BRAND_LINE_HEIGHT, w - 1, h - 1), fill=BRAND)
+    credit = " ".join(credit.split())
+    if credit:
+        f = font("medium", 16)
+        padding = 24
+        available = w - 2 * padding
+        if text_w(f, credit) > available:
+            while credit and text_w(f, credit + "\u2026") > available:
+                credit = credit[:-1]
+            credit = credit.rstrip() + "\u2026" if credit else ""
+        d.text((padding, top + (STRIP_HEIGHT - BRAND_LINE_HEIGHT) / 2), credit,
+               font=f, fill=(210, 212, 220), anchor="lm")
+
+
+def _with_source_strip(image: Image.Image, credit: str) -> Image.Image:
+    output = Image.new("RGB", (image.width, image.height + STRIP_HEIGHT))
+    output.paste(image, (0, 0))
+    _draw_source_strip(output, credit)
+    return output
+
+
 def poster_card(size, data) -> Image.Image:
-    """POSTER AS-IS: background = heavily blurred + darkened copy of the poster, the sharp poster placed unaltered (contain-fit, only scaled),
-    headline in its own band BESIDE (wide) or BELOW (square) the poster - text never touches poster pixels."""
-    w, h = size
-    poster: Image.Image = data["poster"].convert("RGB")
-    img = blurred_fill(poster, size)
-    d = ImageDraw.Draw(img)
-    m = int(w * 0.045)
-    wide = w >= h * 1.2
-    if wide:
-        box = (m, m, m + int(w * 0.34), h - m - 8)
-        tx0, ty0, tx1, ty1 = box[2] + m, m, w - m, h - m - 8
-    else:
-        box = (m, m, w - m, int(h * 0.60))
-        tx0, ty0, tx1, ty1 = m, box[3] + m, w - m, h - m - 8
-    bw, bh = box[2] - box[0], box[3] - box[1]
-    sc = min(bw / poster.width, bh / poster.height)
-    pw, ph = max(1, int(poster.width * sc)), max(1, int(poster.height * sc))
-    px, py = box[0] + (bw - pw) // 2, box[1] + (bh - ph) // 2
-    img.paste(poster.resize((pw, ph), Image.LANCZOS), (px, py))
-    d.rectangle([px - 2, py - 2, px + pw + 1, py + ph + 1], outline=WHITE, width=2)
-    band(img, (tx0 - 18, ty0, tx1 + 18, ty1), 205)
-    d = ImageDraw.Draw(img)
-    bwid, bhei = badge(img, data.get("category", ""), (tx0, ty0 + 14))
-    cf_ = font("medium", max(14, int(h * 0.03)))
-    cap_lines = wrap(data.get("credit", ""), cf_, tx1 - tx0)[:2]
-    cap_h = len(cap_lines) * line_h(cf_)
-    f, lines = fit(data["headline"], "extrabold", tx1 - tx0, ty1 - ty0 - bhei - cap_h - 60, int(h * 0.095), 20, 6)
-    y = draw_lines(d, (tx0, ty0 + bhei + 34), lines, f, WHITE)
-    d.rectangle([tx0, y + 4, tx0 + int(w * 0.08), y + 10], fill=BRAND)
-    for i, l in enumerate(cap_lines):
-        d.text((tx0, ty1 - cap_h - 10 + i * line_h(cf_)), l, font=cf_, fill=(210, 212, 220))
-    d.rectangle([0, h - 8, w, h], fill=BRAND)
-    return img
+    return _with_source_strip(_full_frame(data["poster"], size[0]), data.get("credit") or "")
 
 
 def _cells(n: int, box: Tuple[int, int, int, int], gap: int = 4) -> List[Tuple[int, int, int, int]]:
@@ -291,56 +299,35 @@ def _cells(n: int, box: Tuple[int, int, int, int], gap: int = 4) -> List[Tuple[i
     return [(x0, y0, x0 + hw, y0 + hh), (x0 + hw + gap, y0, x1, y0 + hh), (x0, y0 + hh + gap, x0 + hw, y1), (x0 + hw + gap, y0 + hh + gap, x1, y1)]
 
 
-def _headline_band(img: Image.Image, data: Dict[str, Any], top: int) -> None:
-    """Dark band from `top` to the bottom: headline (white) + a caption line with the credits."""
-    w, h = img.size
-    band(img, (0, top, w, h - 8), 240)
-    d = ImageDraw.Draw(img)
-    m = int(w * 0.045)
-    cf_ = font("medium", max(13, int(h * 0.03)))
-    cap = wrap(data.get("caption", ""), cf_, w - 2 * m)[:2]
-    cap_h = len(cap) * line_h(cf_)
-    f, lines = fit(data["headline"], "extrabold", w - 2 * m, (h - 8 - top) - cap_h - 40, int(h * 0.085), 20, 3)
-    y = draw_lines(d, (m, top + 16), lines, f, WHITE)
-    for i, l in enumerate(cap):
-        d.text((m, h - 8 - cap_h - 10 + i * line_h(cf_)), l, font=cf_, fill=(200, 203, 214))
-    d.rectangle([0, h - 8, w, h], fill=BRAND)
+def _headline_band(img: Image.Image, _data: Dict[str, Any], _top: int) -> None:
+    """Finish the code-drawn theme with an empty source strip."""
+    _draw_source_strip(img, "")
 
 
 def collage_card(size, data) -> Image.Image:
-    """2-4 licensed images (official video thumbnail, Commons/Openverse photos, flags) in a grid + headline band with every credit."""
-    w, h = size
-    imgs = [i.convert("RGB") for i in data["images"][:4]]
-    img = Image.new("RGB", size, OVERLAY)
-    top_h = int(h * (0.70 if w >= h * 1.2 else 0.74))
-    for im, cell in zip(imgs, _cells(len(imgs), (0, 0, w, top_h))):
-        img.paste(cover(im, (cell[2] - cell[0], cell[3] - cell[1])), (cell[0], cell[1]))
-    m = int(w * 0.045)
-    badge(img, data.get("category", ""), (m, m))
-    _headline_band(img, data, top_h)
-    return img
+    w = size[0]
+    h = round(w * 9 / 16)
+    images = data["images"][:4]
+    grid = Image.new("RGB", (w, h), STRIP_COLOR)
+    for image, (x0, y0, x1, y1) in zip(images, _cells(len(images), (0, 0, w, h))):
+        fitted = _contain(image.convert("RGB"), (x1 - x0, y1 - y0))
+        grid.paste(fitted, (x0 + (x1 - x0 - fitted.width) // 2, y0 + (y1 - y0 - fitted.height) // 2))
+    return _with_source_strip(grid, data.get("caption") or "")
 
 
 def photo_card(size, data) -> Image.Image:
-    """SINGLE licensed photo with a headline band (photo cover-fitted above the band)."""
-    w, h = size
-    top_h = int(h * (0.66 if w >= h * 1.2 else 0.72))
-    img = Image.new("RGB", size, OVERLAY)
-    img.paste(cover(data["photo"], (w, top_h)), (0, 0))
-    m = int(w * 0.045)
-    badge(img, data.get("category", ""), (m, m))
-    d = dict(data, caption=" - ".join(x for x in (data.get("label"), data.get("caption")) if x))
-    _headline_band(img, d, top_h)
-    return img
+    credit = ": ".join(value for value in (data.get("label"), data.get("caption")) if value)
+    return _with_source_strip(_full_frame(data["photo"], size[0]), data.get("credit") or credit)
 
 
 def theme_card(size, data) -> Image.Image:
     from . import theme
-    return theme.theme_card(size, data)
+    w, h = size
+    return theme.theme_card((w, h + STRIP_HEIGHT), data)
 
 
 LAYOUTS = {"theme": theme_card, "default": default_card, "number": number_card, "quote": quote_card, "score": score_card, "poster": poster_card,
-           "photo": photo_card, "collage": collage_card}
+           "photo": photo_card, "illustration": photo_card, "collage": collage_card}
 
 
 def render(layout: str, data: Dict[str, Any], size: Tuple[int, int] = WIDE) -> Image.Image:
@@ -348,7 +335,7 @@ def render(layout: str, data: Dict[str, Any], size: Tuple[int, int] = WIDE) -> I
 
 
 def render_variants(layout: str, data: Dict[str, Any]) -> Dict[str, Image.Image]:
-    """1200x630 (the post image) and 1080x1080 (social square)."""
+    """Render post and social variants at 1200 and 1080 pixels wide."""
     return {"wide": render(layout, data, WIDE), "square": render(layout, data, SQUARE)}
 
 

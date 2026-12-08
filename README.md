@@ -171,12 +171,23 @@ Env vars `ANTHROPIC_API_KEY` / `YOUTUBE_API_KEY` still override the files for de
 
 ### Post images and YouTube (owner request 2026-12-08)
 
-Image chain v2 (`media.py`, owner 2026-12-08; no logo, wordmark or site text on any image, only the category badge): (1) POSTER as-is from any page
-(portrait + poster keyword; event/cast/agency/photographer-credited images rejected; blurred copy as background, sharp poster only scaled, headline in a band
-beside/below; credit `Poster: <subject> / via <publisher>`); (1a) shared HANDOUT: the same image (perceptual hash) on >= 2 independent outlets with no agency or
-named-photographer credit anywhere, not for hard news, <= 6 extra fetches (`handout_images`; credit `Image: via <A>, <B>`); (2) COLLAGE of 2-4 allowed images
-(official YouTube thumbnail, Commons/Openverse CC0/BY/BY-SA, PD flags; credit `Images: ...`); (3) a single allowed photo with a headline band; (4) a CODE-DRAWN THEME GRAPHIC (`theme.py`: gradient + dhaka-style pattern + 2-4 Lucide icons from `assets/icons/`
-(ISC, `tools/build_icons.py`) + the verified subject name + headline band; no credit, origin `theme`; neutral icons for hard news); (5) the plain headline card only if that fails. Hard news: designed card or a CC photo of a place only. Reviewer (bot posts): an image problem is never a hold reason - a missing/malformed credit is
+Image chain v2 (`media.py`, owner 2026-12-08) uses the first eligible poster, shared handout, owner-cleared publisher photo,
+or licensed collage or single photo. Posters require a portrait aspect and a poster keyword. Shared handouts require
+matching copies from at least two independent outlets (perceptual hash, up to six extra fetches via `handout_images`).
+Collages can use two to four official YouTube thumbnails, Commons or Openverse CC0/BY/BY-SA photos, or public-domain flags.
+Event or cast photos cannot qualify as posters, and agency or
+named-photographer credits disqualify posters and handouts.
+
+Photo layouts keep the full image or collage grid visible at widths of 1200 and 1080 pixels. They add a 38 px dark
+strip below the image with a small source credit. Headlines, badges and logos are omitted. The sharp image in a tall
+frame is centred over a blurred, darkened copy when its scaled height exceeds 1.25 times the output width. The illustration
+layout uses the same rendering as a single photo.
+
+Designed number, quote and scoreline cards use verified facts. The code-drawn theme graphic keeps its verified subject
+name, gradient, dhaka-style pattern and Lucide icons (ISC, `assets/icons/`) and ends with an empty strip. The fallback
+headline card is used if the theme graphic is unavailable.
+
+Hard news: designed card or a CC photo of a place only. Reviewer (bot posts): an image problem is never a hold reason - a missing/malformed credit is
 added from the media record; a disallowed or missing image is replaced through the same chain and published (`review.repair_images`); users' posts are only flagged.
 Details: `/news-image` skill.
 
@@ -185,7 +196,7 @@ Details: `/news-image` skill.
 Order: (a) the source's og:image only if its domain is listed in `image_ok_domains` (default none), credit
 `Photo: <Publisher>`; (b) Wikimedia Commons search (PD, CC0, CC BY, CC BY-SA only), credit
 `Photo: <Author>, <License>, via Wikimedia Commons` with the file page link; (c) a branded 1200x630 title card
-(no credit). Credits are rendered once, in the compact sources line (`Sources: <a>Publisher</a> · ... · Photo: ...`; no per-post AI line: transparency is the site Editorial Policy page). No AI images, no hotlinking, `featuredImage` is never
+(no credit). Full credits are also recorded in the compact sources line (`Sources: <a>Publisher</a> · ... · Photo: ...`; no per-post AI line: transparency is the site Editorial Policy page). No AI images, no hotlinking, `featuredImage` is never
 sent. The file is uploaded via `POST /media/upload` + presigned PUT; the article gets `imageKey = media/u/<uuid>`
 (same mapping as the Angular `rawKeyToMediaKey`) only after `<media_cdn>/media/u/<uuid>/thumb.webp` is live (polled
 every 5 s for up to 90 s). If not, the article is posted without an image and recorded as `image_pending` in

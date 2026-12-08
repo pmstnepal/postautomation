@@ -580,13 +580,14 @@ def process_article(cfg: Dict[str, Any], article: Dict[str, Any], api=None, dry_
                 oc = og_candidate(cfg, topic)
                 if oc:
                     odata, _ct = fetch(oc["image_url"], MAX_FETCH_BYTES)
-                    img, origin, cand = load_image(odata), "og", oc
-                    if imgguard.low_information(img):
-                        img, origin, cand = None, "card", {"credit": None, "page_url": None}
+                    photo = load_image(odata)
+                    if not imgguard.low_information(photo):
+                        layout, data_ = "photo", {"photo": photo, "credit": oc["credit"]}
+                        origin, cand = "og", oc
             except Exception as e:
                 log.warning("og image skipped for %r: %s", topic["topic"], e)
                 result.setdefault("image_errors", []).append(f"og: {e}")
-        # 2. COLLAGE (2-4 allowed images) or a SINGLE licensed photo with a headline band; never publisher/agency/staff photos
+        # 2. COLLAGE (2-4 allowed images) or a SINGLE licensed photo with a source strip; never agency/staff photos
         if img is None and layout == "default" and cfg.get("image_policy") != "none":
             img_notes: List[str] = []
             pool = build_pool(cfg, topic, fetch, hard, yt, 4, img_notes)
@@ -625,11 +626,10 @@ def process_article(cfg: Dict[str, Any], article: Dict[str, Any], api=None, dry_
             if out_dir is not None:
                 out_dir.mkdir(parents=True, exist_ok=True)
                 stem = re.sub(r"[^a-z0-9]+", "-", str(topic["topic"]).lower())[:50] or "card"
-                variants["wide"].save(out_dir / f"{stem}-1200x630.png")
-                variants["square"].save(out_dir / f"{stem}-1080x1080.png")
+                for variant in variants.values():
+                    variant.save(out_dir / f"{stem}-{variant.width}x{variant.height}.png")
         credit = cand["credit"]
-        framed = credit if (cfg.get("media_layout") == "branded" and origin == "og") else None
-        data, ctype, ext = prepare_upload(img, framed, "PNG" if origin in ("card", "theme") else "JPEG")
+        data, ctype, ext = prepare_upload(img, default_fmt="PNG" if origin in ("card", "theme") else "JPEG")
         result.update(image_origin=origin, content_type=ctype, bytes=len(data))
         if dry_run or api is None:
             result.update(image_source=origin, image_credit=credit, image_source_url=cand["page_url"],
