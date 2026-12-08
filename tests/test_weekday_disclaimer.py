@@ -146,9 +146,9 @@ def test_publish_gate_refuses_a_weekday_mismatch_and_a_body_disclaimer():
 
 def test_reviewer_weekday_is_not_fixable_for_bots_and_flaggable_for_humans():
     f = {"kind": "weekday", "severity": "refuse", "found": "Sunday, December 5", "expected": "Saturday", "message": "m"}
-    assert not tr.rv.fact_fixable(f) and tr.rv.fact_flaggable(f)
+    assert tr.rv.fact_fixable(f) and tr.rv.fact_flaggable(f)      # bots: repaired (phrase dropped), humans: flagged
     g = tr.rv.facts_gate([f], "bot")
-    assert not g["ok"] and not g["fixable"]
+    assert not g["ok"] and g["fixable"]
     assert "(that date is a Saturday)" in cf.plain_english(f)
 
 

@@ -452,6 +452,27 @@ def extract_source(url: str, html: str, token_cap: int) -> Optional[Dict[str, An
     soup = BeautifulSoup(html, "lxml")
     og = soup.find("meta", property="og:image")
     image = urljoin(url, og["content"]) if og and og.get("content") else None
+    images = []
+    root = soup.find("article") or soup.body or soup
+    for im in root.find_all("img")[:30]:
+        src = im.get("data-src") or im.get("src")
+        if not src or src.startswith("data:"):
+            continue
+        try:
+            w = int(str(im.get("width") or "0").strip("px") or 0)
+        except ValueError:
+            w = 0
+        if 0 < w < 200:
+            continue
+        fig = im.find_parent("figure")
+        cap = fig.find("figcaption").get_text(" ", strip=True) if fig and fig.find("figcaption") else ""
+        try:
+            h = int(str(im.get("height") or "0").strip("px") or 0)
+        except ValueError:
+            h = 0
+        images.append({"src": urljoin(url, src), "alt": (im.get("alt") or "")[:200], "caption": cap[:200], "w": w, "h": h})
+        if len(images) >= 8:
+            break
     return {
         "url": url,
         "domain": registrable_domain(url),
@@ -460,6 +481,7 @@ def extract_source(url: str, html: str, token_cap: int) -> Optional[Dict[str, An
         "date": (meta.date if meta and meta.date else None),
         "author": (meta.author if meta and getattr(meta, "author", None) else None),
         "image": image,
+        "images": images,
         "text": cap_text(text, token_cap),
         "machine_translated": machine_translated,
     }

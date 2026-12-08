@@ -367,7 +367,8 @@ def main(argv=None) -> int:
             elif name == "verify":
                 verifier.verify_run(ctx)
             elif name == "media":
-                media.run(ctx, None if ctx.dry_run else get_api(), target_cfg.get("media_cdn"))
+                media.run(ctx, None if ctx.dry_run else get_api(), target_cfg.get("media_cdn"),
+                          youtube_key() if cfg.get("youtube_embed", True) else None)
             elif name == "publish":
                 publisher.run(ctx, None if ctx.dry_run else get_api())
             flog.end(name)

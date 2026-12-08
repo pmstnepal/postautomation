@@ -297,7 +297,7 @@ def test_flagged_or_marked_post_is_never_published(cfg, tmp_path, corroboration)
 
 
 def test_bot_posts_are_never_flagged(cfg, tmp_path):
-    env, api = make_env(cfg, tmp_path, [bot_article()], bot_llm("supported", "contradicted", "supported", "supported"), enforce=True)
+    env, api = make_env(cfg, tmp_path, [bot_article()], bot_llm("contradicted", "supported", "supported", "supported"), enforce=True)
     rep = rv.review_article(env, "b1")
     assert rep["decision"] == "hold" and not api.ops("PUT") and "flag" not in rep
 

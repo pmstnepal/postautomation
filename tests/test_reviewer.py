@@ -266,7 +266,7 @@ def test_bot_headline_adjusted_only_for_keyword_rule(cfg, tmp_path):
 
 
 def test_bot_contradicted_sentence_holds(cfg, tmp_path):
-    env, api = make_env(cfg, tmp_path, [bot_article()], bot_llm("supported", "contradicted", "supported", "supported"), enforce=True)
+    env, api = make_env(cfg, tmp_path, [bot_article()], bot_llm("contradicted", "supported", "supported", "supported"), enforce=True)
     rep = rv.review_article(env, "b1")
     assert rep["decision"] == "hold" and "contradicted" in rep["decision_reason"]
     assert not api.ops("PUT") and not api.ops("PATCH")

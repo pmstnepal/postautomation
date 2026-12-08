@@ -158,7 +158,7 @@ def test_full_fake_run_records_all_stages(tmp_path, monkeypatch):
     monkeypatch.setattr(freshness, "search_site", lambda *a, **k: [])
     monkeypatch.setattr(trend_scout, "run", lambda ctx, key=None: ctx.write("scout", {"topics": [TOPIC]}))
     monkeypatch.setattr(sg, "run", lambda ctx: ctx.write("gather", {"topics": [TOPIC]}))
-    monkeypatch.setattr(media, "run", lambda ctx, api=None, cdn=None: ctx.write("media", {"items": []}))
+    monkeypatch.setattr(media, "run", lambda ctx, api=None, cdn=None, yt=None: ctx.write("media", {"items": []}))
     assert runmod.main(["--run-id", "full", "--dry-run"]) == 0
     s = json.loads((tmp_path / "runs" / "full" / "summary.json").read_text())
     assert [r["stage"] for r in s["flow"]] == flow.STAGES

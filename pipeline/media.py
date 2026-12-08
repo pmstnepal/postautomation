@@ -15,11 +15,12 @@ import re
 import time
 import warnings
 from typing import Any, Callable, Dict, List, Optional, Tuple
-from urllib.parse import quote, urlencode, urlparse
+from urllib.parse import quote, unquote, urlencode, urlparse
 
 from bs4 import BeautifulSoup
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
+from . import cards, promo, source_policy, yt_embed
 from .common import external_id, registrable_domain
 from .source_gatherer import fetch_bytes
 
@@ -235,8 +236,47 @@ def commons_candidate(topic: Dict[str, Any], fetch: Callable = fetch_bytes) -> O
             url = info.get("thumburl") or info.get("url")
             if credit and url and info.get("mime") in ("image/jpeg", "image/png", "image/webp") \
                     and int(info.get("width") or 0) >= MIN_WIDTH:
+                from . import relevance
+                fname = unquote(str(info.get("descriptionurl") or url).rsplit("/", 1)[-1]).lower().replace("_", " ")
                 return {"image_url": url, "credit": credit, "page_url": info.get("descriptionurl") or url,
-                        "ua": COMMONS_UA}
+                        "ua": COMMONS_UA, "subject_hit": any(e in fname for e in relevance.entities(topic))}
+    return None
+
+
+OPENVERSE_API = "https://api.openverse.org/v1/images/"
+_OV_LICENSE = {"cc0": "CC0 1.0", "by": "CC BY", "by-sa": "CC BY-SA"}
+
+
+def openverse_credit(r: Dict[str, Any]) -> Optional[str]:
+    """'Photo: <creator>, CC BY 4.0 (<licence url>), via Openverse' - CC0 / BY / BY-SA only; BY/BY-SA need creator + a creativecommons.org
+    licence link (fail closed)."""
+    lic = str(r.get("license") or "").lower()
+    if lic not in _OV_LICENSE:
+        return None
+    ver = str(r.get("license_version") or "").strip()
+    name = f"{_OV_LICENSE[lic]} {ver}".strip() if lic != "cc0" else "CC0 1.0"
+    creator = re.sub(r"\s+", " ", str(r.get("creator") or "")).strip()[:100]
+    if lic != "cc0":
+        u = urlparse(str(r.get("license_url") or ""))
+        if not creator or u.scheme not in ("http", "https") or not (u.hostname or "").endswith("creativecommons.org"):
+            return None
+        return f"Photo: {creator}, {name} ({r['license_url']}), via Openverse"
+    return f"Photo: {creator or 'Unknown author'}, {name}, via Openverse"
+
+
+def openverse_candidate(topic: Dict[str, Any], fetch: Callable = fetch_bytes) -> Optional[Dict[str, str]]:
+    from . import relevance
+    ents = relevance.entities(topic)
+    if not ents:
+        return None
+    params = {"q": ents[0], "license": "cc0,by,by-sa", "page_size": 8, "category": "photograph", "mature": "false"}
+    data, _ = fetch(f"{OPENVERSE_API}?{urlencode(params)}", 2_000_000, ua=COMMONS_UA)
+    for r in (json.loads(data).get("results") or []):
+        credit = openverse_credit(r)
+        url = r.get("url")
+        if credit and url and int(r.get("width") or 0) >= MIN_WIDTH and urlparse(url).scheme == "https":
+            return {"image_url": url, "credit": credit, "page_url": r.get("foreign_landing_url") or url, "ua": COMMONS_UA,
+                    "subject_hit": ents[0] in " ".join(str(r.get(k) or "") for k in ("title", "url")).lower()}
     return None
 
 
@@ -322,11 +362,19 @@ def process_brief_images(cfg, article, brief, api, dry_run, fetch, media_cdn, sl
 
 def process_article(cfg: Dict[str, Any], article: Dict[str, Any], api=None, dry_run: bool = True,
                     fetch: Callable = fetch_bytes, media_cdn: Optional[str] = None,
-                    sleep: Callable = time.sleep, clock: Callable = time.monotonic, root=None) -> Dict[str, Any]:
+                    sleep: Callable = time.sleep, clock: Callable = time.monotonic, root=None, out_dir=None,
+                    yt_key: Optional[str] = None) -> Dict[str, Any]:
     topic = article["topic"]
     result: Dict[str, Any] = {"topic": topic["topic"], "imageKey": None, "image_credit": None,
                               "image_source_url": None, "image_source": "none",
                               "youtubeLink": (topic.get("youtube") or {}).get("url")}
+    try:   # entertainment only: the official trailer / song (existing youtubeLink field); never blocks the post
+        if not result["youtubeLink"]:
+            yt = yt_embed.find_official(yt_key, cfg, topic, hard=source_policy.is_hard(cfg, topic))
+            if yt:
+                result.update(youtubeLink=yt["url"], youtube_channel=yt["channel"], youtube_title=yt["title"][:120])
+    except Exception as e:
+        log.warning("youtube embed skipped for %r: %s", topic["topic"], e)
     if cfg["image_policy"] == "none":
         return result
     if topic.get("brief") and root is not None:
@@ -339,27 +387,67 @@ def process_article(cfg: Dict[str, Any], article: Dict[str, Any], api=None, dry_
             log.warning("brief images unavailable for %r: %s", topic["topic"], e)
             result["image_error"] = f"brief images: {e}"
     try:
-        origin, cand, img = "card", None, None
-        for name, finder in (("og", lambda: og_candidate(cfg, topic)),
-                             ("commons", lambda: commons_candidate(topic, fetch))):
+        from . import core_facts
+        draft = article["draft"]
+        corpus = core_facts.corpus_for_topic(topic, cfg)
+        hard = source_policy.is_hard(cfg, topic)   # hard news: a designed card only (no promo, no photos of people/events)
+        base = {"headline": str(draft.get("title") or topic["topic"]), "category": topic.get("category", "")}
+        origin, cand, img, layout, data_ = "card", {"credit": None, "page_url": None}, None, "default", dict(base)
+        # 1. official promo/poster of the story's own subject, inside our frame (never altered)
+        try:
+            pr = promo.find(cfg, topic, fetch, MAX_FETCH_BYTES, hard)
+        except Exception as e:
+            log.warning("promo search skipped for %r: %s", topic["topic"], e)
+            pr = None
+        if pr:
+            layout, data_ = "poster", dict(base, poster=pr["image"], credit=pr["credit"])
+            origin, cand = "promo", {"credit": pr["credit"], "page_url": pr["page_url"]}
+        # 1b. a publisher photo the owner cleared (image_ok_domains)
+        if layout == "default" and not hard:
             try:
-                cand = finder()
-                if not cand:
+                oc = og_candidate(cfg, topic)
+                if oc:
+                    odata, _ct = fetch(oc["image_url"], MAX_FETCH_BYTES)
+                    img, origin, cand = load_image(odata), "og", oc
+            except Exception as e:
+                log.warning("og image skipped for %r: %s", topic["topic"], e)
+                result.setdefault("image_errors", []).append(f"og: {e}")
+        # 2. designed card from VERIFIED facts (big number / quote / scoreline)
+        if img is None and layout == "default":
+            layout, data_ = cards.pick_layout(cfg, topic, draft, corpus, hard)
+            origin, cand = "card", {"credit": None, "page_url": None}
+        # 3. licensed photo background (Wikimedia Commons, Openverse), credited
+        if img is None and layout == "default" and not hard:
+            for name, finder in (("commons", lambda: commons_candidate(topic, fetch)),
+                                 ("openverse", (lambda: openverse_candidate(topic, fetch)) if cfg.get("openverse", True) else (lambda: None))):
+                try:
+                    pc = finder()
+                    if not pc:
+                        continue
+                    kw = {"ua": pc["ua"]} if pc.get("ua") else {}
+                    pdata, _ct = fetch(pc["image_url"], MAX_FETCH_BYTES, **kw)
+                    photo = load_image(pdata)
+                except Exception as e:
+                    log.warning("%s image skipped for %r: %s", name, topic["topic"], e)
+                    result.setdefault("image_errors", []).append(f"{name}: {e}")
                     continue
-                kw = {"ua": cand["ua"]} if cand.get("ua") else {}
-                data, _ctype = fetch(cand["image_url"], MAX_FETCH_BYTES, **kw)
-                img, origin = load_image(data), name
+                generic = not pc.get("subject_hit", False)
+                credit_ = pc["credit"].replace("Photo:", "Representative image:", 1) if generic else pc["credit"]
+                layout, data_ = "photo", dict(base, photo=photo, label="Representative image" if generic else "")
+                origin, cand = name, {"credit": credit_, "page_url": pc["page_url"]}
                 break
-            except Exception as e:  # try the next link of the chain
-                log.warning("%s image skipped for %r: %s", name, topic["topic"], e)
-                result.setdefault("image_errors", []).append(f"{name}: {e}")
-                cand = None
-        if img is None:
-            img = make_card(article["draft"]["title"])
-            cand = {"credit": None, "page_url": None}
+        if img is None:   # designed card (layouts above, or the default headline card): render both variants
+            variants = cards.render_variants(layout, data_)
+            img = variants["wide"]
+            result["card_layout"] = layout
+            if out_dir is not None:
+                out_dir.mkdir(parents=True, exist_ok=True)
+                stem = re.sub(r"[^a-z0-9]+", "-", str(topic["topic"]).lower())[:50] or "card"
+                variants["wide"].save(out_dir / f"{stem}-1200x630.png")
+                variants["square"].save(out_dir / f"{stem}-1080x1080.png")
         credit = cand["credit"]
-        framed = credit if (cfg.get("media_layout") == "branded" and origin != "card") else None
-        data, ctype, ext = prepare_upload(img, framed, "PNG" if origin == "card" else "JPEG")
+        framed = credit if (cfg.get("media_layout") == "branded" and origin == "og") else None
+        data, ctype, ext = prepare_upload(img, framed, "PNG" if origin in ("card", "promo") else "JPEG")
         result.update(image_origin=origin, content_type=ctype, bytes=len(data))
         if dry_run or api is None:
             result.update(image_source=origin, image_credit=credit, image_source_url=cand["page_url"],
@@ -407,8 +495,9 @@ def uploadable_articles(ctx) -> List[Dict[str, Any]]:
     return out
 
 
-def run(ctx, api=None, media_cdn: Optional[str] = None) -> Dict[str, Any]:
-    items = [process_article(ctx.cfg, a, api, ctx.dry_run, media_cdn=media_cdn, root=ctx.root)
+def run(ctx, api=None, media_cdn: Optional[str] = None, yt_key: Optional[str] = None) -> Dict[str, Any]:
+    yt_embed.reset()
+    items = [process_article(ctx.cfg, a, api, ctx.dry_run, media_cdn=media_cdn, root=ctx.root, out_dir=ctx.run_dir / "cards", yt_key=yt_key)
              for a in uploadable_articles(ctx)]
     out = {"items": items}
     ctx.write("media", out)

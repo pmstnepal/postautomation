@@ -163,7 +163,7 @@ def test_review_article_sets_bucket_end_to_end(offline):
     r = rv.review_article(env, "p1")
     assert r["bucket"] == "awaiting_owner" and "sensitive topic" in r["owner_reason"].lower() and not api.ops("PATCH")
     env2, api2 = tr.make_env(cfg_, offline, [tr.bot_article("c1", slug="ok-c1", createdAt=tr.ago(3))],
-                             tr.bot_llm("supported", "supported_other_source", "supported", "contradicted"), enforce=True)
+                             tr.bot_llm("contradicted", "supported_other_source", "supported", "supported"), enforce=True)
     r2 = rv.review_article(env2, "c1")
     assert r2["bucket"] == "not_recommended" and "contradicted" in r2["owner_reason"] and not api2.ops("PATCH")
 
@@ -194,7 +194,7 @@ def test_still_pending_items_stay_and_not_recommended_is_listed(offline):
     env, _ = tr.make_env(cfg_, offline, [a1], tr.bot_llm(*tr.ALL_OK, topic="politics"), enforce=True)
     rv.run_review(env, ["a1"], 48, 5, "local", offline / "runs" / "review_r1", True)
     c1 = tr.bot_article("c1", slug="bad-c1", createdAt=tr.ago(3))
-    env2, _ = tr.make_env(cfg_, offline, [a1, c1], tr.bot_llm("supported", "supported", "supported", "contradicted"), enforce=True)
+    env2, _ = tr.make_env(cfg_, offline, [a1, c1], tr.bot_llm("contradicted", "supported", "supported", "supported"), enforce=True)
     rv.run_review(env2, ["c1"], 48, 5, "local", offline / "runs" / "review_r2", True)
     data = {d["id"]: d["bucket"] for d in json.loads((offline / "runs" / "awaiting_owner.json").read_text())}
     assert data == {"a1": "awaiting_owner", "c1": "not_recommended"}
@@ -396,7 +396,7 @@ def test_sensitive_term_bot_post_is_also_fully_checked(offline):
 
 def test_sensitive_bot_post_with_a_failed_hard_gate_is_not_recommended(offline):
     art = tr.bot_article("p3", createdAt=tr.ago(3), slug="quake-p3")
-    llm = tr.bot_llm("supported", "contradicted", "supported", "supported", topic="politics")
+    llm = tr.bot_llm("contradicted", "supported", "supported", "supported", topic="politics")
     env, api = tr.make_env(_cfg0(), offline, [art], llm, enforce=True)
     r = rv.review_article(env, "p3")
     assert r["bucket"] == "not_recommended" and r["owner_reason"].startswith("Sensitive topic (")

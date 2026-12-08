@@ -209,7 +209,15 @@ dry_run: true
 token_budget_usd_per_run: 1.0
 # Image chain: (a) source og:image only if its domain is in image_ok_domains, (b) Wikimedia Commons (PD/CC0/CC BY/
 # CC BY-SA, credited), (c) branded title card. No AI images, no hotlinking, featuredImage is never sent.
+# 2026-12-08 chain (first that succeeds): (1) official promo/poster of the story's own subject inside our designed frame, (1b) owner-cleared
+# publisher photo, (2) designed story card from VERIFIED facts (big number / quote / scoreline), (3) licensed photo background (Wikimedia
+# Commons, Openverse CC0/BY/BY-SA, credited), (4) designed headline card. Hard news: designed card only. Never AI images or agency photos.
 image_policy: licensed_or_card     # licensed_or_card | none
+promo_images: true                 # allow official promo/poster images (credited "Poster: <subject> / via <publisher>")
+openverse: true                    # Openverse photo search (CC0 / CC BY / CC BY-SA only) next to Wikimedia Commons
+youtube_embed: true                # entertainment only: official trailer/song via the YouTube Data API (<= 2 search calls per run)
+youtube_embed_days: 90
+youtube_official_channels: []     # extra channel names accepted as official (besides channels carrying the film/artist/producer name)
 image_ok_domains: []               # publishers that granted image permission, e.g. [kathmandupost.com]
 media_layout: none                 # none | branded (frame + credit strip on og/commons photos, photo untouched)
 image_poll_interval_s: 5           # wait for the image processor (media/u/<uuid>/thumb.webp on the CDN)

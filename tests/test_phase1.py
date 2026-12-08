@@ -312,7 +312,7 @@ def test_commons_picks_first_free_file_uses_descriptive_ua_and_credit_in_footer(
         return png_bytes(), "image/png"
     item = media.process_article(cfg(), article(), None, True, fetch)
     assert item["image_source"] == "commons"
-    assert item["image_credit"] == ("Photo: Jane Doe, CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0), "
+    assert item["image_credit"] == ("Representative image: Jane Doe, CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0), "
                                     "via Wikimedia Commons")
     assert item["image_source_url"] == "https://commons.wikimedia.org/wiki/File:Good.jpg"
     assert all(ua and "https://pmstusnepal.com" in ua for _, ua in calls)       # Commons UA policy

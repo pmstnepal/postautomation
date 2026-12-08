@@ -25,7 +25,7 @@ def srcs():
 
 
 def api_article():
-    return tr.bot_article("kb", slug=REV["slug"], title=REV["title"], createdAt=REV["created_at"][:19],
+    return tr.bot_article("kb", slug=REV["slug"], title=REV["title"], createdAt=tr.ago(3),
                           content=ART["draft"]["html"] + tr.FOOTER, category="entertainment", excerpt=ART["draft"]["excerpt"],
                           seoTitle=ART["draft"]["seo"]["title"], seoDescription=ART["draft"]["seo"]["description"],
                           seoFocusKeyword=ART["draft"]["seo"]["focus_keyword"], tags=ART["draft"]["seo"]["keywords"])
@@ -115,15 +115,113 @@ def test_a_non_date_contradiction_is_never_downgraded(tmp_path):
 
 # ---- end to end through the reviewer: not held any more -----------------------------------------------------------------------------------------------
 
-def test_replayed_review_no_longer_holds_the_post_for_the_date(tmp_path, monkeypatch):
-    art = api_article()
-    tr.seed_pipeline(tmp_path, art["slug"], claims=[c["sentence"] for c in REV["model"]["claims"]], unclaimed=[])
-    env, api = tr.make_env(CFG, tmp_path, [art], tr.FakeLLM(review_bot_claims=ModelLLM().call_tool(None, None, "", "x") | {"topic_class": "none"},
-                                                            judge_freshness={}), enforce=True)
+def _enforce_env(tmp_path, art, claims, monkeypatch, flags=None, extra=None):
+    tr.seed_pipeline(tmp_path, art["slug"], claims=[c["sentence"] for c in claims if c["verdict"] != "contradicted"], unclaimed=[])   # the record does not cover what the model contradicts
+    handlers = {"review_bot_claims": ModelLLM(claims, flags).call_tool(None, None, "", "x") | {"topic_class": "none"}, "judge_freshness": {}}
+    handlers.update(extra or {})
+    env, api = tr.make_env(CFG, tmp_path, [art], tr.FakeLLM(**handlers), enforce=True)
     monkeypatch.setattr(tr.rv.source_gatherer, "extract_source", lambda url, html, cap: dict(SRC, url=url))
     monkeypatch.setattr(tr.rv, "load_footer_sources", lambda env_, foot, cat=None: srcs())
+    return env, api
+
+
+def test_replayed_review_is_now_fixed_and_published(tmp_path, monkeypatch):
+    art = api_article()
+    env, api = _enforce_env(tmp_path, art, REV["model"]["claims"], monkeypatch)
     r = tr.rv.review_article(env, "kb")
-    assert "contradicted" not in r["decision_reason"] and r["model"]["date_downgrades"] == [SENT]
+    assert r["decision"] == "fix_then_publish" and r["published"] is True and r["bucket"] == "published", r["decision_reason"]
+    assert r["model"]["date_downgrades"] == [SENT]
+    put = api.ops("PUT")[0][2]["content"]
+    assert "cutoff day" not in put and "in its latest weekly report" in put                       # the filler was rephrased
+    assert "13 crore 2 lakh 84 thousand 227 rupees from 425,671 tickets" in put                    # the main figure is untouched
+    assert any(f["kind"] == "rephrase" for f in r["fixes"]) and api.ops("PATCH")
+
+
+def test_a_wrong_main_figure_still_holds(tmp_path, monkeypatch):
+    claims = copy.deepcopy(REV["model"]["claims"])
+    for c in claims:
+        if c["verdict"] == "contradicted":
+            c["sentence"] = c["sentence"].replace("13 crore 2 lakh", "11 crore 2 lakh")
+            c["note"] = "the source says 13 crore, the article says 11 crore"
+    art = api_article()
+    art["content"] = art["content"].replace("13 crore 2 lakh", "11 crore 2 lakh")
+    env, api = _enforce_env(tmp_path, art, claims, monkeypatch, flags=["Figure error: 11 crore vs 13 crore"])
+    r = tr.rv.review_article(env, "kb")
+    assert r["decision"] == "hold" and r["bucket"] == "not_recommended" and not api.ops("PUT") and not api.ops("PATCH")
+
+
+def test_a_date_only_problem_is_fixed_by_dropping_the_date_phrase(tmp_path, monkeypatch):
+    claims = copy.deepcopy(REV["model"]["claims"])
+    for c in claims:
+        if c["verdict"] == "contradicted":
+            c["sentence"] = c["sentence"].replace("Monday, December 7", "Monday, December 9")
+    art = api_article()
+    art["content"] = art["content"].replace("Monday, December 7", "Monday, December 9")
+    env, api = _enforce_env(tmp_path, art, claims, monkeypatch)
+    r = tr.rv.review_article(env, "kb")
+    assert r["decision"] == "fix_then_publish" and r["published"] is True, r["decision_reason"]
+    put = api.ops("PUT")[0][2]["content"]
+    assert "December 9" not in put and "released on Monday" not in put
+    assert "13 crore 2 lakh 84 thousand 227 rupees from 425,671 tickets sold" in put and any(f["kind"] == "date" for f in r["fixes"])
+
+
+def test_a_contradicted_non_core_sentence_is_removed_and_the_post_published(tmp_path, monkeypatch):
+    claims = copy.deepcopy(REV["model"]["claims"])
+    tail = next(c for c in claims if "Aabaat Aama 2 is also described" in c["sentence"])
+    tail.update(verdict="contradicted", note="the source never says Aabaat Aama 2 shows a strong presence")
+    art = api_article()
+    env, api = _enforce_env(tmp_path, art, claims, monkeypatch)
+    r = tr.rv.review_article(env, "kb")
+    assert r["decision"] == "fix_then_publish" and r["published"] is True, r["decision_reason"]
+    assert "Aabaat Aama 2 is also described" not in api.ops("PUT")[0][2]["content"]
+    assert any(f["kind"] == "remove_sentence" and "NOT a core" in f["reason"] for f in r["fixes"])
+
+
+def test_removing_more_than_the_allowed_fraction_holds(tmp_path, monkeypatch):
+    claims = copy.deepcopy(REV["model"]["claims"])
+    n = 0
+    for c in claims:
+        if c["verdict"] == "supported" and "lakh" in c["sentence"] and "crore" not in c["sentence"] and c["sentence"].split(":")[0] in ("Jalaki", "Kakakiki", "Himalayan Gold", "Sarathi"):
+            c.update(verdict="contradicted", note="mismatch")
+            n += 1
+    assert n >= 3
+    art = api_article()
+    env, api = _enforce_env(tmp_path, art, claims, monkeypatch)
+    r = tr.rv.review_article(env, "kb")
+    assert r["decision"] == "hold" and ("delete" in r["decision_reason"] or "removal not confirmed" in r["decision_reason"]) and not api.ops("PATCH")
+
+
+def test_a_repair_that_fails_re_verification_holds(tmp_path, monkeypatch):
+    claims = copy.deepcopy(REV["model"]["claims"])
+    tail = next(c for c in claims if "Aabaat Aama 2 is also described" in c["sentence"])
+    tail.update(verdict="contradicted", note="not in the source")
+    art = api_article()
+    env, api = _enforce_env(tmp_path, art, claims, monkeypatch)
+    real = tr.rv.bot_model_check
+    calls = []
+
+    def second_pass_still_flags(env_, art_, srcs_, mode="bot_claims", rec=None):
+        out = real(env_, art_, srcs_, mode, rec)
+        calls.append(1)
+        if len(calls) > 1:   # after the fix the model still objects to a sentence that is in the body
+            first = next(c for c in out["claims"] if c["in_body"])
+            first.update(verdict="unsupported")
+        return out
+    monkeypatch.setattr(tr.rv, "bot_model_check", second_pass_still_flags)
+    r = tr.rv.review_article(env, "kb")
+    assert r["decision"] == "hold" and "re-verification" in r["decision_reason"] and not api.ops("PATCH")
+
+
+def test_contested_statement_is_attributed_by_the_pipelines_repair_pass(tmp_path, monkeypatch):
+    claims = copy.deepcopy(REV["model"]["claims"])
+    lead = next(c["sentence"] for c in claims if "Pension Patta and Batulo June hold" in c["sentence"])
+    art = api_article()
+    edit = {"sentence": lead, "action": "attribute", "replacement": "According to reports, " + lead[0].lower() + lead[1:]}
+    env, api = _enforce_env(tmp_path, art, claims, monkeypatch, flags=["Contested statement stated as fact rather than attributed"],
+                            extra={"repair_attribution": {"edits": [edit], "uncovered": []}})
+    r = tr.rv.review_article(env, "kb")
+    assert r["decision"] == "fix_then_publish" and any(f["kind"] == "attribution" for f in r["fixes"]), r["decision_reason"]
+    assert "according to reports, pension patta" in api.ops("PUT")[0][2]["content"].lower()
 
 
 # ---- 4. wording of a date-only hold ------------------------------------------------------------------------------------------------------------------
@@ -171,3 +269,66 @@ def test_the_real_draft_filler_is_repaired():
     assert "cutoff day" in d["html"]
     verifier.repair_filler(d)
     assert "cutoff day" not in d["html"]
+
+
+# ---- Opus review repros (A1-A3) --------------------------------------------------------------------------------------------------------------------------
+
+def test_a1_long_sentence_carrying_the_headline_fact_is_core_by_containment():
+    art = {"title": "Nepal win the final", "excerpt": "Nepal beat India 35-30 in the final", "seoDescription": "Nepal beat India 35-30 in the final on Sunday.",
+           "content": "<p>Nepal won the title on Sunday.</p><p>The team beat India 35-30 in a tense final watched by thousands of fans in Kathmandu.</p><p>Fans celebrated.</p>"}
+    sent = "The team beat India 35-30 in a tense final watched by thousands of fans in Kathmandu."
+    assert tr.rv.is_core_sentence(art, sent) is True
+    assert tr.rv.is_core_sentence(art, "Fans celebrated across the city for hours.") is False
+    nums, names = tr.rv.core_figures(art)
+    assert {"35", "30"} <= nums
+
+
+def test_a1_a_contradicted_headline_sentence_holds_even_when_long(tmp_path):
+    cfg_ = cfgmod.load_config(None, {})
+    cfg_["review"]["min_age_minutes"] = 0
+    body = ("<p>Nepal won the title on Sunday, officials said.</p><p>The team beat India 35-30 in a tense final watched by thousands of fans.</p>"
+            "<p>Schools will reopen Friday.</p>")
+    art = tr.bot_article("cx", slug="cx-1", createdAt=tr.ago(3), content=body + tr.FOOTER, title="Nepal win the title", category="sports",
+                         excerpt="Nepal beat India 35-30 in the final", seoFocusKeyword="Nepal title", seoTitle="Nepal win the title",
+                         seoDescription="Nepal beat India 35-30 in the final on Sunday, officials said, as thousands of fans celebrated the national title win.",
+                         tags=["Nepal", "India", "final", "title", "sports"])
+    tr.seed_pipeline(tmp_path, "cx-1", claims=["Nepal won the title on Sunday, officials said.", "Schools will reopen Friday."], unclaimed=[])
+    llm = tr.FakeLLM(review_bot_claims={"claims": [
+        {"sentence": "Nepal won the title on Sunday, officials said.", "verdict": "supported", "supporting_source_idx": [0], "note": ""},
+        {"sentence": "The team beat India 35-30 in a tense final watched by thousands of fans.", "verdict": "contradicted",
+         "supporting_source_idx": [], "note": "the source says 35-33"},
+        {"sentence": "Schools will reopen Friday.", "verdict": "supported", "supporting_source_idx": [0], "note": ""}],
+        "topic_class": "none", "flags": []}, judge_freshness={})
+    env, api = tr.make_env(cfg_, tmp_path, [art], llm, enforce=True)
+    r = tr.rv.review_article(env, "cx")
+    assert r["decision"] == "hold" and "core" in r["decision_reason"] and not api.ops("PUT") and not api.ops("PATCH")
+
+
+@pytest.mark.parametrize("html,phrase,expect", [
+    ("<p>The shops remain closed until December 15.</p>", "December 15", None),                         # deadline
+    ("<p>The ban stays through Friday, December 12.</p>", "Friday, December 12", None),
+    ("<p>The gym will open from December 9 to 20.</p>", "December 9", None),                          # range
+    ("<p>The deadline is on December 12.</p>", "December 12", None),                                  # date is the object
+    ("<p>The report covers films screened until 11:59 PM on Sunday, December 5.</p>", "Sunday, December 5",
+     "<p>The report covers films screened in its latest weekly report.</p>"),                          # the exact pipeline filler
+    ("<p>Shops stay shut until 11:59 PM on December 5.</p>", "December 5", None),                      # time pattern but no report wording
+    ("<p>The report was released on Monday, December 9.</p>", "Monday, December 9", "<p>The report was released.</p>"),
+])
+def test_a2_date_phrases_are_only_dropped_when_the_result_is_grammatical(html, phrase, expect):
+    assert tr.rv.drop_date_phrase(html, phrase) == expect
+
+
+def test_a3_hedged_or_negated_sentences_are_never_removed_and_the_record_must_agree(tmp_path):
+    art = {"title": "T", "content": "<p>Lead sentence here.</p><p>The minister denied that talks had collapsed.</p><p>Other filler text goes here today.</p>"}
+    cfg_ = cfgmod.load_config(None, {})
+    env, _ = tr.make_env(cfg_, tmp_path, [], tr.FakeLLM(), enforce=False)
+    model = {"claims": [{"sentence": "The minister denied that talks had collapsed.", "verdict": "contradicted", "in_body": True,
+                         "supporting_source_idx": [], "note": "x"}]}
+    tr.seed_pipeline(tmp_path, "s", claims=[], unclaimed=[])
+    art["slug"] = "s"
+    _c, _r, problem = tr.rv.plan_sentence_removal(env, art, model)
+    assert problem and "negation/denial/hedge" in problem
+    model2 = {"claims": [{"sentence": "Other filler text goes here today.", "verdict": "contradicted", "in_body": True, "supporting_source_idx": [], "note": "x"}]}
+    tr.seed_pipeline(tmp_path, "s", claims=["Other filler text goes here today."], unclaimed=[])
+    _c, _r, problem2 = tr.rv.plan_sentence_removal(env, art, model2)
+    assert problem2 and "removal not confirmed" in problem2          # the pipeline's own record covers the sentence: no removal on the model's word

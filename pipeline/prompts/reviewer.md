@@ -40,6 +40,14 @@ link does; list the indexes), unsupported (neither states it: invented, extrapol
 (the notes/links say otherwise). Numbers, names, dates, times, places and quotes must match literally. Put serious
 problems in `flags`.
 
+## FIX-AND-PUBLISH POLICY (bot posts, owner rule 2026-12-08; applied by code, not by you)
+
+Our own posts are repaired and published unless the problem is critical. You only report verdicts; the code decides: a contradicted or
+unsupported sentence that is NOT core (not the lead, not in the title/excerpt, not the headline figure, not a block quote) is removed whole;
+date/weekday wording problems are dropped or rephrased without guessing; filler is rephrased; contested statements get attribution.
+Core contradictions, hard news, copying, agency images, duplicates and source-policy failures hold the post for the owner. Therefore:
+mark `contradicted` ONLY for a real conflict with the sources, never for style, and name the core sentence precisely.
+
 ## MODE: human_claims
 
 The article was written by a human community member. Extract its key factual claims (max 12): events, numbers,

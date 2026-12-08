@@ -169,6 +169,10 @@ The owner creates `anthropic.env` and `youtube.env` themselves, one line each, p
 
 Env vars `ANTHROPIC_API_KEY` / `YOUTUBE_API_KEY` still override the files for development.
 
+### Post images and YouTube (owner request 2026-12-08)
+
+Image chain (`media.py`, first that succeeds): (1) an OFFICIAL promo/poster of the story's own subject placed unaltered inside our designed frame (credit `Poster: <subject> / via <publisher>`; rejected for agency/photographer credits in alt, caption, file name, EXIF or IPTC, for hard news and for news photos); (1b) an owner-cleared publisher photo; (2) a DESIGNED card from verified facts (big number, verbatim quote, scoreline); (3) a licensed photo background (Wikimedia Commons, Openverse CC0/BY/BY-SA, credited, "Representative image" when generic); (4) the default headline card. Cards (`cards.py`, bundled Mukta OFL fonts, brand palette rules: #4a4a6a text, #fe5252 accents only) are saved as 1200x630 and 1080x1080 under `runs/<id>/cards/`; only the wide one is uploaded (`imageKey`). Entertainment posts also get the official trailer/song via the YouTube Data API (`youtube_embed`, official channel only, <= 2 search calls per run) in the existing `youtubeLink` field. Config: `promo_images`, `openverse`, `youtube_embed`, `youtube_embed_days`. Rules and takedown note: `~/.claude/skills/news-image/SKILL.md`. Never AI images, agency photos or hotlinks.
+
 ### Images (`image_policy: licensed_or_card`)
 
 Order: (a) the source's og:image only if its domain is listed in `image_ok_domains` (default none), credit
@@ -214,6 +218,11 @@ Owner rule 2026-12-06: no wrong date is ever published. LLMs never convert BS to
   human post -> hold with the found text and the expected value; the body is never edited.
 
 ## Reviewer (Phase 2, moderator bot)
+
+Bot decision table (owner rule 2026-12-08: "for OUR posts the reviewer should fix and publish unless it is very critical; for other users never update, only flag"):
+- FIXED then published (`fix_then_publish`; every fix is a PUT, then re-GET, then ALL gates again plus a model re-verification of the changed text): date/weekday wording problems (phrase dropped or rephrased, never guessed: "until ... on Sunday, December 5" becomes "in its latest weekly report", an adverbial "on Monday, December 9" is dropped, a date that is the object of its sentence is not repaired), a contradicted or unsupported sentence that is NOT core (removed whole; unsupported ones still need the pipeline record's agreement; `max_removed_fraction` applies), contested statements without attribution (the pipeline's repair pass), placeholder filler ("on the cutoff day"), dates not in any source, SEO fields/tags, footer, AI/translation disclaimer, name/place spelling variants and time conversions.
+- CRITICAL (hold: `awaiting_owner` / `not_recommended`, never auto-fixed): hard news / never-auto topics; a contradicted or unsourced CORE sentence (the lead, anything overlapping the title/excerpt, the headline figure, a block quote); more than `max_removed_fraction` to remove; copying; agency/press image or missing credit; freshness duplicate; source-policy failure; any repair that fails re-verification.
+Human posts are unchanged: never edited, published if qualified, otherwise flagged with the reasons.
 
 ### Chained review and the three owner buckets
 
