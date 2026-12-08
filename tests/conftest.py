@@ -17,6 +17,7 @@ NEW_NEVER_AUTO_TERMS = {"avalanche", "flood", "landslide", "earthquake", "quake"
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "real_terms: run with the full never_auto_terms list")
+    config.addinivalue_line("markers", "real_codex: run with codex_images enabled (subprocess mocked)")
     config.addinivalue_line("markers", "real_images: run with review.repair_images enabled")
 
 
@@ -46,3 +47,21 @@ def _article_date_is_the_source_date(request, monkeypatch):
         return
     from pipeline import core_facts
     monkeypatch.setattr(core_facts, "default_article_date", lambda pubs: max(pubs) if pubs else core_facts.datetime.now(core_facts.timezone.utc).date())
+
+
+@pytest.fixture(autouse=True)
+def _never_start_the_real_codex(request, monkeypatch):
+    """No test may launch the real Codex CLI: it is switched off in every loaded config unless the test is marked `real_codex` (which mocks the subprocess)."""
+    if request.node.get_closest_marker("real_codex"):
+        return
+    from pipeline import config as cfgmod
+    inner = cfgmod.load_config
+
+    def wrapped(*a, **k):
+        c = inner(*a, **k)
+        if "codex_images" in c:
+            c["codex_images"] = False
+        return c
+    monkeypatch.setattr(cfgmod, "load_config", wrapped)
+    from pipeline import codex_images
+    monkeypatch.setattr(codex_images, "find_codex", lambda: None)

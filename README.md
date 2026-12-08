@@ -171,6 +171,11 @@ Env vars `ANTHROPIC_API_KEY` / `YOUTUBE_API_KEY` still override the files for de
 
 ### Post images and YouTube (owner request 2026-12-08)
 
+Published image = 1080x1080 square (owner 2026-12-08): full-height picture area (72%), category badge, dark headline band (<= 3 lines), small credit line, thin red bar; posters
+contain-fit on a blurred copy, never cropped; only the square is uploaded. Codex step (`codex_images.py`, local Codex CLI with the ChatGPT login, no API key):
+after the owner-cleared og step an AI theme ILLUSTRATION (B, credit "Illustration (AI-generated)", soft news / entertainment / sports only) may be published; an
+A-creative image is saved for the owner's review only (never uploaded). Files in `image_review_dir` (`D:\PMST-image-review\<date>\<slug>\`); config `codex_images`,
+`codex_images_in_dry_run`, `codex_timeout_s`, `codex_max_posts_per_run`, `image_chain`; every failure falls back to the next step and is recorded in `summary.images[*].codex`.
 Image chain v2 (`media.py`, owner 2026-12-08) uses the first eligible poster, shared handout, owner-cleared publisher photo,
 or licensed collage or single photo. Posters require a portrait aspect and a poster keyword. Shared handouts require
 matching copies from at least two independent outlets (perceptual hash, up to six extra fetches via `handout_images`).

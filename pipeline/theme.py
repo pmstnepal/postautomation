@@ -214,7 +214,7 @@ def theme_card(size: Tuple[int, int], data: Dict[str, Any]) -> Image.Image:
     img = _gradient(size, data.get("category", ""))
     dhaka(img)
     wide = w >= h * 1.2
-    top_h = int(h * (0.70 if wide else 0.74))
+    top_h = h
     m = int(w * 0.055)
     names = [n for n in (data.get("icons") or []) if icon(n) is not None][:4] or ["map-pin"]
     if wide:
@@ -226,11 +226,9 @@ def theme_card(size: Tuple[int, int], data: Dict[str, Any]) -> Image.Image:
         _cluster(img, names, w // 2, int(top_h * 0.34), R)
         tx0, tx1, ty0, ty1 = m, w - m, int(top_h * 0.34) + R + 40, top_h - 20
     d = ImageDraw.Draw(img)
-    cards.badge(img, data.get("category", ""), (m, m))
     name = str(data.get("subject") or "").strip()
     if name:
         f, lines = cards.fit(name, "extrabold", tx1 - tx0, ty1 - ty0, int(h * 0.15), 28, 3)
         y = cards.draw_lines(d, (tx0, ty0), lines, f, cards.WHITE)
         d.rectangle([tx0, y + 8, tx0 + int(w * 0.09), y + 15], fill=cards.BRAND)
-    cards._headline_band(img, dict(data, caption=""), top_h)
     return img

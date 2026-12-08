@@ -235,52 +235,63 @@ def score_card(size, data) -> Image.Image:
     return img
 
 
+IMG_RATIO = 0.72          # published image = SQUARE 1080x1080: picture area on top (72%), headline band below (owner decision 2026-12-08)
+BAND_COLOR = STRIP_COLOR
+
+
 def _contain(image: Image.Image, size: Tuple[int, int]) -> Image.Image:
     scale = min(size[0] / image.width, size[1] / image.height)
     return image.resize((max(1, round(image.width * scale)), max(1, round(image.height * scale))), Image.LANCZOS)
 
 
-def _full_frame(image: Image.Image, width: int) -> Image.Image:
+def image_area(image: Image.Image, size: Tuple[int, int]) -> Image.Image:
+    """Fill `size` with the picture: landscape-ish images keep their FULL HEIGHT and only the sides are trimmed (cover-fit by height, centred);
+    portrait images (posters) are never cropped - contain-fit on a blurred, darkened copy of themselves."""
     image = image.convert("RGB")
-    height = max(1, round(image.height * width / image.width))
-    cap = width * 5 // 4
-    if image.height * width <= cap * image.width:
-        return image.resize((width, height), Image.LANCZOS)
-    size = (width, cap)
-    background = blurred_fill(image, size)
-    fitted = _contain(image, size)
-    background.paste(fitted, ((width - fitted.width) // 2, (cap - fitted.height) // 2))
-    return background
+    if image.width / image.height < 1.2:
+        bg = blurred_fill(image, size)
+        fitted = _contain(image, size)
+        bg.paste(fitted, ((size[0] - fitted.width) // 2, (size[1] - fitted.height) // 2))
+        return bg
+    return cover(image, size)
 
 
-def _draw_source_strip(img: Image.Image, credit: str) -> None:
-    w, h = img.size
-    top = h - STRIP_HEIGHT
+def compose_square(area: Image.Image, headline: str, credit: str, category: str, size: int = 1080) -> Image.Image:
+    """Square post image: picture area (top 72%) + category badge over it + dark band with the HEADLINE (white, bold, <= 3 lines, auto-shrink),
+    the small credit/source line, and the thin brand bar. No logo, no site text."""
+    ih = round(size * IMG_RATIO)
+    img = Image.new("RGB", (size, size), BAND_COLOR)
+    if area.size != (size, ih):
+        area = cover(area, (size, ih))
+    img.paste(area, (0, 0))
+    m = int(size * 0.045)
+    badge(img, category, (m, m))
     d = ImageDraw.Draw(img)
-    d.rectangle((0, top, w - 1, h - 1), fill=STRIP_COLOR)
-    d.rectangle((0, h - BRAND_LINE_HEIGHT, w - 1, h - 1), fill=BRAND)
-    credit = " ".join(credit.split())
+    bar = 8
+    credit = " ".join(str(credit or "").split())
+    cf = font("medium", 22)
+    if credit and text_w(cf, credit) > size - 2 * m:
+        while credit and text_w(cf, credit + "…") > size - 2 * m:
+            credit = credit[:-1]
+        credit = credit.rstrip() + "…"
+    credit_h = line_h(cf) + 12 if credit else 0
+    top, bottom = ih + int(size * 0.025), size - bar - credit_h - int(size * 0.012)
+    f, lines = fit(headline, "extrabold", size - 2 * m, bottom - top, int(size * 0.075), 24, 3)
+    draw_lines(d, (m, top), lines, f, WHITE)
     if credit:
-        f = font("medium", 16)
-        padding = 24
-        available = w - 2 * padding
-        if text_w(f, credit) > available:
-            while credit and text_w(f, credit + "\u2026") > available:
-                credit = credit[:-1]
-            credit = credit.rstrip() + "\u2026" if credit else ""
-        d.text((padding, top + (STRIP_HEIGHT - BRAND_LINE_HEIGHT) / 2), credit,
-               font=f, fill=(210, 212, 220), anchor="lm")
+        d.text((m, size - bar - credit_h + 4), credit, font=cf, fill=(210, 212, 220))
+    d.rectangle([0, size - bar, size, size], fill=BRAND)
+    return img
 
 
-def _with_source_strip(image: Image.Image, credit: str) -> Image.Image:
-    output = Image.new("RGB", (image.width, image.height + STRIP_HEIGHT))
-    output.paste(image, (0, 0))
-    _draw_source_strip(output, credit)
-    return output
+def _area_size(size: int = 1080) -> Tuple[int, int]:
+    return size, round(size * IMG_RATIO)
 
 
 def poster_card(size, data) -> Image.Image:
-    return _with_source_strip(_full_frame(data["poster"], size[0]), data.get("credit") or "")
+    """Poster / handout / og photo: portrait images contain-fit on a blurred copy (never cropped), landscape ones full height."""
+    return compose_square(image_area(data.get("poster") if data.get("poster") is not None else data["photo"], _area_size()), data["headline"],
+                          data.get("credit") or "", data.get("category", ""))
 
 
 def _cells(n: int, box: Tuple[int, int, int, int], gap: int = 4) -> List[Tuple[int, int, int, int]]:
@@ -299,44 +310,42 @@ def _cells(n: int, box: Tuple[int, int, int, int], gap: int = 4) -> List[Tuple[i
     return [(x0, y0, x0 + hw, y0 + hh), (x0 + hw + gap, y0, x1, y0 + hh), (x0, y0 + hh + gap, x0 + hw, y1), (x0 + hw + gap, y0 + hh + gap, x1, y1)]
 
 
-def _headline_band(img: Image.Image, _data: Dict[str, Any], _top: int) -> None:
-    """Finish the code-drawn theme with an empty source strip."""
-    _draw_source_strip(img, "")
-
-
 def collage_card(size, data) -> Image.Image:
-    w = size[0]
-    h = round(w * 9 / 16)
+    """2-4 allowed images: the grid fills the image area."""
+    aw, ah = _area_size()
     images = data["images"][:4]
-    grid = Image.new("RGB", (w, h), STRIP_COLOR)
-    for image, (x0, y0, x1, y1) in zip(images, _cells(len(images), (0, 0, w, h))):
-        fitted = _contain(image.convert("RGB"), (x1 - x0, y1 - y0))
-        grid.paste(fitted, (x0 + (x1 - x0 - fitted.width) // 2, y0 + (y1 - y0 - fitted.height) // 2))
-    return _with_source_strip(grid, data.get("caption") or "")
+    grid = Image.new("RGB", (aw, ah), BAND_COLOR)
+    for image, (x0, y0, x1, y1) in zip(images, _cells(len(images), (0, 0, aw, ah))):
+        grid.paste(cover(image.convert("RGB"), (x1 - x0, y1 - y0)), (x0, y0))
+    return compose_square(grid, data.get("headline", ""), data.get("caption") or data.get("credit") or "", data.get("category", ""))
 
 
 def photo_card(size, data) -> Image.Image:
-    credit = ": ".join(value for value in (data.get("label"), data.get("caption")) if value)
-    return _with_source_strip(_full_frame(data["photo"], size[0]), data.get("credit") or credit)
+    """Single photo / Codex illustration: full-height picture, badge, headline band, small credit."""
+    credit = data.get("credit") or ": ".join(v for v in (data.get("label"), data.get("caption")) if v)
+    return compose_square(image_area(data["photo"], _area_size()), data.get("headline", ""), credit, data.get("category", ""))
 
 
 def theme_card(size, data) -> Image.Image:
     from . import theme
-    w, h = size
-    return theme.theme_card((w, h + STRIP_HEIGHT), data)
+    return compose_square(theme.theme_card(_area_size(), data), data.get("headline", ""), "", data.get("category", ""))
 
 
 LAYOUTS = {"theme": theme_card, "default": default_card, "number": number_card, "quote": quote_card, "score": score_card, "poster": poster_card,
            "photo": photo_card, "illustration": photo_card, "collage": collage_card}
+TEXT_LAYOUTS = {"default", "number", "quote", "score"}      # text cards are drawn at the requested size; picture layouts are always the square
 
 
-def render(layout: str, data: Dict[str, Any], size: Tuple[int, int] = WIDE) -> Image.Image:
+def render(layout: str, data: Dict[str, Any], size: Tuple[int, int] = SQUARE) -> Image.Image:
     return LAYOUTS.get(layout, default_card)(size, data)
 
 
 def render_variants(layout: str, data: Dict[str, Any]) -> Dict[str, Image.Image]:
-    """Render post and social variants at 1200 and 1080 pixels wide."""
-    return {"wide": render(layout, data, WIDE), "square": render(layout, data, SQUARE)}
+    """{'square': 1080x1080 (the published featured image), 'wide': 1200x630 (text cards only; review folder, never uploaded)}."""
+    out = {"square": render(layout, data, SQUARE)}
+    if layout in TEXT_LAYOUTS:
+        out["wide"] = render(layout, data, WIDE)
+    return out
 
 
 # ---- choosing a layout from VERIFIED facts ------------------------------------------------------------------------------------------------------------

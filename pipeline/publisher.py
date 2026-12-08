@@ -185,7 +185,7 @@ def sources_line(links: List[Tuple[str, str]], credit: Optional[str] = None, cre
     out = f"{ORIGINAL_LEAD}{' · ' + parts if parts else ''}" if original else f"Sources: {parts}"
     if credit:
         c = str(credit).strip()
-        c = c if re.match(r"(?i)^(photo|poster|image|representative image)", c) else f"Photo: {c}"
+        c = c if re.match(r"(?i)^(photo|poster|image|representative image|images|illustration)", c) else f"Photo: {c}"
         link = ""
         if credit_url:
             lab = credit_label or urlparse(credit_url).hostname or registrable_domain(credit_url)
@@ -459,7 +459,7 @@ def parse_line(line) -> Tuple[List[Tuple[str, str]], Optional[Dict[str, Optional
                 seg = t
             else:
                 seg = ""
-            if credit is None and re.match(r"\s*(?:Photo|Poster|Image|Representative image)", seg):
+            if credit is None and re.match(r"\s*(?:Photo|Poster|Image|Representative image|Illustration)", seg):
                 credit = {"text": re.sub(r"\s*[–-]\s*$", "", seg.strip()).strip(), "url": None, "label": None}
             if t.strip():
                 prev_sep = t.rstrip().endswith("·")
@@ -534,7 +534,7 @@ def footer_check(cfg, content: str, allow, max_tier: int, media: Optional[Dict[s
     need = int(cfg["min_sources"]) if need is None else int(need)
     if len(doms) < need:
         return f"pmst-sources line has {len(doms)} independent allowlisted link(s) < required {need}"
-    if media and media.get("image_credit") and not re.search(r"Photo|Poster|Image", line.get_text(" ")):
+    if media and media.get("image_credit") and not re.search(r"Photo|Poster|Image|Illustration", line.get_text(" ")):
         return "photo credit missing from the pmst-sources line"
     return None
 

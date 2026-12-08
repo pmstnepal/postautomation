@@ -22,7 +22,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from . import cards, promo, source_policy, yt_embed
 from .common import external_id, registrable_domain
-from . import handout, imgguard, photo_fit
+from . import codex_images, handout, imgguard, photo_fit
 from .source_gatherer import fetch_bytes, fetch_html
 
 log = logging.getLogger(__name__)
@@ -587,6 +587,35 @@ def process_article(cfg: Dict[str, Any], article: Dict[str, Any], api=None, dry_
             except Exception as e:
                 log.warning("og image skipped for %r: %s", topic["topic"], e)
                 result.setdefault("image_errors", []).append(f"og: {e}")
+        # 1c. CODEX ILLUSTRATION (B, publishable): entertainment / sports / soft news only, never hard news; any failure -> next step
+        cx_prompts: Dict[str, str] = {}
+        cx_info: Dict[str, Any] = {"status": "skipped", "reason": "", "seconds": 0.0, "paths": {}}
+        cx_on, cx_why = codex_images.enabled(cfg, dry_run)
+        cx_folder = codex_images.post_folder(cfg, topic) if cx_on else None
+        if cx_folder is not None:
+            codex_images.clear_review_outputs(cx_folder)
+        cx_slot = False
+        if cx_on:
+            try:
+                cx_prompts = codex_images.build_prompts(topic, corpus, hard)
+                cx_slot = codex_images.Budget.take(cfg)
+                if not cx_slot:
+                    cx_on, cx_why = False, f"codex_max_posts_per_run ({cfg.get('codex_max_posts_per_run', 4)}) reached"
+            except Exception as e:
+                cx_on, cx_why = False, f"prompt error: {e}"
+        if cx_on and img is None and layout == "default" and not hard:
+            rb = codex_images.generate(cfg, cx_folder, "B-policy.png", cx_prompts["B"])
+            cx_info.update(B={k: rb[k] for k in ("status", "reason", "seconds", "path")})
+            if rb["status"] == "ok":
+                layout, data_ = "illustration", {"photo": rb["image"], "credit": codex_images.CREDIT}
+                origin, cand = codex_images.ORIGIN, {"credit": codex_images.CREDIT, "page_url": None}
+                cx_info["paths"]["B"] = rb["path"]
+            else:
+                result.setdefault("image_notes", []).append(f"codex illustration: {rb['reason']}")
+        elif cx_on and hard:
+            cx_info["B"] = {"status": "skipped", "reason": "hard news keeps the code-drawn theme graphic"}
+        elif not cx_on:
+            cx_info["reason"] = cx_why
         # 2. COLLAGE (2-4 allowed images) or a SINGLE licensed photo with a source strip; never agency/staff photos
         if img is None and layout == "default" and cfg.get("image_policy") != "none":
             img_notes: List[str] = []
@@ -621,13 +650,34 @@ def process_article(cfg: Dict[str, Any], article: Dict[str, Any], api=None, dry_
                     layout, data_ = "default", dict(base)
         if img is None:   # designed card (layouts above, or the default headline card): render both variants
             variants = cards.render_variants(layout, data_)
-            img = variants["wide"]
+            img = variants["square"]
             result["card_layout"] = layout
             if out_dir is not None:
                 out_dir.mkdir(parents=True, exist_ok=True)
                 stem = re.sub(r"[^a-z0-9]+", "-", str(topic["topic"]).lower())[:50] or "card"
                 for variant in variants.values():
                     variant.save(out_dir / f"{stem}-{variant.width}x{variant.height}.png")
+        if cx_on and cx_folder is not None:   # A: creative image, saved for the owner's review ONLY (never uploaded / published)
+            try:
+                if codex_images.skip_a_same_as_b(topic, corpus, hard):
+                    cx_info["A"] = {"status": "skipped", "reason": "A skipped: same as B"}
+                else:
+                    ra = codex_images.generate(cfg, cx_folder, "A-creative.png", cx_prompts["A"])
+                    cx_info["A"] = {k: ra[k] for k in ("status", "reason", "seconds", "path")}
+                    if ra["status"] == "ok":
+                        cx_info["paths"]["A"] = ra["path"]
+                if origin == codex_images.ORIGIN:
+                    img_final = cards.render("illustration", data_, cards.SQUARE)
+                    img_final.save(cx_folder / "B-final.png")
+                    cx_info["paths"]["B-final"] = str(cx_folder / "B-final.png")
+            except Exception as e:
+                log.warning("codex review files skipped for %r: %s", topic["topic"], e)
+            if all(v.get("status") != "ok" for v in (cx_info.get("A") or {}, cx_info.get("B") or {})):
+                cx_info["status"] = "failed" if any(v.get("status") == "failed" for v in (cx_info.get("A") or {}, cx_info.get("B") or {})) else "skipped"
+            else:
+                cx_info["status"] = "ok"
+            codex_images.write_prompts_md(cx_folder, cx_prompts, "B-final.png" if origin == codex_images.ORIGIN else origin, origin, cand["credit"], cx_info)
+        result["codex"] = cx_info
         credit = cand["credit"]
         data, ctype, ext = prepare_upload(img, default_fmt="PNG" if origin in ("card", "theme") else "JPEG")
         result.update(image_origin=origin, content_type=ctype, bytes=len(data))
@@ -679,6 +729,7 @@ def uploadable_articles(ctx) -> List[Dict[str, Any]]:
 
 def run(ctx, api=None, media_cdn: Optional[str] = None, yt_key: Optional[str] = None) -> Dict[str, Any]:
     yt_embed.reset()
+    codex_images.Budget.reset()
     items = [process_article(ctx.cfg, a, api, ctx.dry_run, media_cdn=media_cdn, root=ctx.root, out_dir=ctx.run_dir / "cards", yt_key=yt_key)
              for a in uploadable_articles(ctx)]
     out = {"items": items}

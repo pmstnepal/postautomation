@@ -86,16 +86,11 @@ def layout_data(layout, headline):
 @pytest.mark.parametrize("headline", HEADLINES)
 def test_every_layout_renders_both_sizes_without_error(layout, headline):
     v = cards.render_variants(layout, layout_data(layout, headline))
-    strip = cards.STRIP_HEIGHT
-    heights = {
-        "poster": (1500 + strip, 1350 + strip),
-        "photo": (800 + strip, 720 + strip),
-        "illustration": (800 + strip, 720 + strip),
-        "collage": (675 + strip, 608 + strip),
-        "theme": (630 + strip, 1080 + strip),
-    }
-    wide, social = heights.get(layout, (630, 1080))
-    assert v["wide"].size == (1200, wide) and v["square"].size == (1080, social)
+    assert v["square"].size == (1080, 1080)                                           # the published featured image is ALWAYS the square
+    if layout in cards.TEXT_LAYOUTS:
+        assert v["wide"].size == (1200, 630)                                          # text cards also keep a wide variant (review folder only)
+    else:
+        assert set(v) == {"square"}
     for im in v.values():
         assert max(ImageStat.Stat(im).stddev) > 12            # designed, not a flat colour
 
@@ -115,18 +110,37 @@ def test_brand_palette_rules():
 
 
 @pytest.mark.parametrize("layout", ["photo", "illustration"])
-def test_full_frame_16_by_9(layout):
-    photo = Image.open(io.BytesIO(png((1600, 900))))
-    result = cards.render_variants(layout, {"photo": photo})
-    for variant, width, height in (("wide", 1200, 675), ("square", 1080, 608)):
-        frame = result[variant]
-        assert frame.size == (width, height + cards.STRIP_HEIGHT)
-        assert frame.crop((0, 0, width, height)).tobytes() == photo.resize((width, height), Image.LANCZOS).tobytes()
+def test_square_layout_full_height_picture_headline_band_and_credit(layout):
+    photo = Image.new("RGB", (1600, 900), (20, 20, 20))
+    ImageDraw.Draw(photo).rectangle([0, 0, 120, 900], fill=(250, 0, 0))         # a marker in the left edge: trimmed (sides only)
+    ImageDraw.Draw(photo).rectangle([700, 0, 900, 900], fill=(0, 200, 0))       # centre stripe: kept, full height
+    out = cards.render(layout, {"photo": photo, "headline": "Slow week at the box office", "credit": "Illustration (AI-generated)", "category": "entertainment"})
+    ih = round(1080 * cards.IMG_RATIO)
+    assert out.size == (1080, 1080) and ih == 778
+    col = [out.getpixel((540, y)) for y in (60, 400, ih - 2)]
+    assert all(c[1] > 150 and c[0] < 60 for c in col[1:])                       # centre stripe reaches the bottom of the picture area: full height
+    assert out.getpixel((2, 400))[0] < 100                                       # red edge marker was trimmed away (cover-fit by height)
+    band = out.crop((0, ih, 1080, 1080))
+    assert band.getpixel((1070, 40)) == cards.BAND_COLOR and any(p[0] > 240 and p[1] > 240 for p in band.getdata())   # dark band with white headline text
+    assert out.getpixel((540, 1078))[0] > 240 and out.getpixel((540, 1078))[1] < 120                                    # thin red bottom bar
+
+
+def test_portrait_poster_is_never_cropped_and_sits_on_a_blurred_copy():
+    poster = Image.new("RGB", (600, 900), (30, 30, 30))
+    ImageDraw.Draw(poster).rectangle([0, 0, 599, 20], fill=(255, 255, 0))       # top edge marker
+    ImageDraw.Draw(poster).rectangle([0, 879, 599, 899], fill=(0, 255, 255))    # bottom edge marker
+    out = cards.render("poster", {"poster": poster, "headline": "h", "credit": "Poster: X / via Y", "category": "entertainment"})
+    ih = 778
+    sc = ih / 900
+    px = (1080 - round(600 * sc)) // 2
+    assert out.getpixel((540, 4))[0] > 200 and out.getpixel((540, ih - 4))[2] > 200      # both edges of the poster are visible
+    assert out.getpixel((px - 30, 400)) != out.getpixel((540, 400))                       # blurred backdrop beside the sharp poster
+
 
 
 @pytest.mark.parametrize("layout", ["photo", "poster", "collage", "illustration", "theme"])
-def test_photo_and_theme_strip_text(layout, monkeypatch):
-    data = layout_data(layout, "Headline that must not appear")
+def test_picture_layouts_have_badge_headline_and_credit_only_no_site_text(layout, monkeypatch):
+    data = layout_data(layout, "Slow week at the box office")
     drawn = []
     draw_text = ImageDraw.ImageDraw.text
 
@@ -136,28 +150,24 @@ def test_photo_and_theme_strip_text(layout, monkeypatch):
 
     monkeypatch.setattr(ImageDraw.ImageDraw, "text", record_text)
     frame = cards.render(layout, data)
-    top = frame.height - cards.STRIP_HEIGHT
-    if layout == "theme":
-        assert "Kabaddi 5" in [value for _, value in drawn]
-        assert all(y < top for (_, y), _ in drawn)
-    else:
-        assert len(drawn) == 1
-        (x, y), value = drawn[0]
-        assert x == 24 and top <= y < frame.height
-        assert value.endswith(data.get("credit") or data["caption"])
-        assert frame.crop((24, top, frame.width - 24, frame.height - cards.BRAND_LINE_HEIGHT)).getcolors(1000) != [
-            ((frame.width - 48) * (cards.STRIP_HEIGHT - cards.BRAND_LINE_HEIGHT), cards.STRIP_COLOR)
-        ]
-    assert all(value != data["headline"] for _, value in drawn)
+    assert frame.size == (1080, 1080)
+    texts = [v for _, v in drawn]
+    assert "ENTERTAINMENT" in texts and any("Slow" in t or "box" in t for t in texts)              # badge + headline
+    ih = round(1080 * cards.IMG_RATIO)
+    if layout != "theme":     # the theme graphic's subject name sits in the picture area; everything else is in the band
+        assert all(y >= ih for (_x, y), v in drawn if v != "ENTERTAINMENT")
+    assert not any("pmstusnepal" in t.lower() or "pmst" in t.lower() for t in texts)
+
 
 
 
 def test_long_credit_is_shortened_to_fit(monkeypatch):
     drawn = []
     monkeypatch.setattr(ImageDraw.ImageDraw, "text", lambda self, xy, value, **kwargs: drawn.append(value))
-    cards.render("photo", {"photo": Image.new("RGB", (16, 9)), "credit": "Long source credit " * 100})
-    assert len(drawn) == 1 and drawn[0].endswith("\u2026")
-    assert cards.text_w(cards.font("medium", 16), drawn[0]) <= 1200 - 48
+    cards.render("photo", {"photo": Image.new("RGB", (16, 9)), "credit": "Long source credit " * 100, "headline": "h", "category": "news"})
+    credit = [d for d in drawn if d.startswith("Long")]
+    assert len(credit) == 1 and credit[0].endswith("…")
+    assert cards.text_w(cards.font("medium", 22), credit[0]) <= 1080 - 2 * int(1080 * 0.045)
 
 
 # ---- layouts are chosen from VERIFIED facts only -------------------------------------------------------------------------------------------------
@@ -262,8 +272,8 @@ def test_chain_promo_first_inside_the_frame_with_credit(tmp_path):
     item = media.process_article(C, article(t), None, True, fetch_stub({POSTER["src"]: png()}), out_dir=tmp_path)
     assert item["image_source"] == "promo" and item["card_layout"] == "poster"
     assert item["image_credit"] == "Poster: Kabaddi 5 / via Ratopati English"
-    wide, square = list(tmp_path.glob("*-1200x1538.png")), list(tmp_path.glob("*-1080x1388.png"))
-    assert len(wide) == 1 and Image.open(wide[0]).size == (1200, 1538) and Image.open(square[0]).size == (1080, 1388)
+    square = list(tmp_path.glob("*-1080x1080.png"))
+    assert len(square) == 1 and Image.open(square[0]).size == (1080, 1080) and not list(tmp_path.glob("*-1200x*"))
 
 
 def test_chain_designed_number_card_then_photo_then_default(tmp_path):

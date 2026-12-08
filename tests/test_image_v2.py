@@ -98,33 +98,26 @@ def test_no_site_text_or_logo_source():
     assert "pmstusnepal.com" not in src and "LOGO_PATH" not in src and "wordmark" not in src.lower().replace("no logo / wordmark", "")
 
 
-@pytest.mark.parametrize("size", [(1200, 630), (1080, 1080)])
-def test_tall_poster_uses_blurred_fill_and_preserves_poster_pixels(size):
-    from PIL import ImageChops, ImageEnhance, ImageFilter
+def test_tall_poster_uses_blurred_fill_and_preserves_poster_pixels():
+    from PIL import ImageChops
 
     poster = Image.open(io.BytesIO(jpg(2, (600, 900)))).convert("RGB")
-    img = cards.poster_card(size, {"poster": poster, "headline": "Film release", "credit": "Poster: Film / via Setopati"})
-    w = size[0]
-    cap = w * 5 // 4
-    assert img.size == (w, cap + cards.STRIP_HEIGHT)
-    pw = round(poster.width * cap / poster.height)
-    x = (w - pw) // 2
-    sharp = img.crop((x, 0, x + pw, cap))
-    assert ImageChops.difference(sharp, poster.resize((pw, cap), Image.LANCZOS)).getbbox() is None
-
-    covered = cards.cover(poster, (w, cap))
-    blurred = covered.filter(ImageFilter.GaussianBlur(max(12, w // 28)))
-    fill = img.crop((0, 0, x, cap))
-    assert ImageChops.difference(fill, ImageEnhance.Brightness(blurred).enhance(0.42).crop((0, 0, x, cap))).getbbox() is None
-    assert ImageChops.difference(fill, ImageEnhance.Brightness(covered).enhance(0.42).crop((0, 0, x, cap))).getbbox()
+    img = cards.poster_card((1080, 1080), {"poster": poster, "headline": "Film release", "credit": "Poster: Film / via Setopati", "category": "entertainment"})
+    ih = round(1080 * cards.IMG_RATIO)
+    assert img.size == (1080, 1080)
+    pw = round(poster.width * ih / poster.height)
+    x = (1080 - pw) // 2
+    exp = poster.resize((pw, ih), Image.LANCZOS)
+    box = (x, 150, x + pw, ih)                                                         # below the category badge
+    assert ImageChops.difference(img.crop(box), exp.crop((0, 150, pw, ih))).getbbox() is None     # the poster itself is untouched
+    assert img.getpixel((x // 2, ih // 2)) != img.getpixel((x + pw // 2, ih // 2))     # blurred, darkened backdrop beside it
 
 
 @pytest.mark.parametrize("n", [2, 3, 4])
 def test_collage_grids(n):
     imgs = [Image.open(io.BytesIO(jpg(i + 1))).convert("RGB") for i in range(n)]
-    for size in ((1200, 630), (1080, 1080)):
-        out = cards.collage_card(size, {"images": imgs, "headline": "Headline here", "category": "sports", "caption": "Images: A; B"})
-        assert out.size == (size[0], round(size[0] * 9 / 16) + cards.STRIP_HEIGHT)
+    out = cards.collage_card((1080, 1080), {"images": imgs, "headline": "Headline here", "category": "sports", "caption": "Images: A; B"})
+    assert out.size == (1080, 1080)
 
 
 def test_layouts_registered():
@@ -433,14 +426,11 @@ def test_subject_name_only_from_verified_facts():
     assert theme.subject_name({"topic": "Zork Qux leads", "category": "entertainment"}, C()) == ""
 
 
-@pytest.mark.parametrize("size", [(1200, 630), (1080, 1080)])
-def test_theme_card_renders_without_logo_text(size):
+def test_theme_card_is_square_with_headline_band():
     img = cards.render("theme", {"headline": "Kabaddi 5 leads", "category": "entertainment", "icons": ["clapperboard", "film", "cricket", "flags"],
-                                 "subject": "Kabaddi 5"}, size)
-    assert img.size == (size[0], size[1] + cards.STRIP_HEIGHT)
-    assert img.crop((0, size[1], size[0], img.height - cards.BRAND_LINE_HEIGHT)).getcolors() == [
-        (size[0] * (cards.STRIP_HEIGHT - cards.BRAND_LINE_HEIGHT), cards.STRIP_COLOR)
-    ]
+                                 "subject": "Kabaddi 5"})
+    assert img.size == (1080, 1080)
+    assert img.getpixel((1070, 900)) == cards.BAND_COLOR                           # headline band below the picture area
 
 
 def test_chain_ends_in_a_theme_graphic_then_plain_card(monkeypatch):

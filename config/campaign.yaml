@@ -221,6 +221,12 @@ media_groups:                     # outlets under common ownership count as ONE 
   ratopati: [ratopati.com, english.ratopati.com]
   himalayan: [thehimalayantimes.com]
   gorkhapatra: [risingnepaldaily.com, gorkhapatraonline.com]   # state-owned Gorkhapatra Corporation
+codex_images: true                # local Codex CLI (ChatGPT login): B illustration (published, soft news only) + A creative (saved for review only)
+codex_images_in_dry_run: false    # dry runs skip Codex unless this is true
+codex_timeout_s: 300
+codex_max_posts_per_run: 4
+image_review_dir: "D:\\PMST-image-review"     # <dir>/<YYYY-MM-DD>/<post-slug>/ : A-creative.png, B-policy.png, B-final.png, prompts.md
+image_chain: [poster, handout, og, codex, pool, theme, card]    # steps that may run, in this fixed order (pool = collage / single photo); remove one to switch it off
 theme_graphics: true                # code-drawn theme graphic (open-licence icons + subject name) before the plain headline card
 handout_images: true               # the same image on >= 2 independent outlets with no agency/photographer credit may be used (credit "Image: via A, B")
 promo_images: true                 # allow official promo/poster images (credited "Poster: <subject> / via <publisher>")

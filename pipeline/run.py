@@ -152,7 +152,7 @@ def write_summary(ctx, llm, exit_code: int, target: Optional[str] = None, flow_r
     scout, gather, write = load("scout"), load("gather"), load("write")
     media_items, publish = load("media").get("items", []), load("publish")
     images = [{"topic": m.get("topic"), "image_source": m.get("image_source", "none"), "image_origin": m.get("image_origin"),
-               "image_credit": m.get("image_credit"), "reasons": (m.get("image_notes") or [])[:12]} for m in media_items]
+               "image_credit": m.get("image_credit"), "reasons": (m.get("image_notes") or [])[:12], "codex": m.get("codex")} for m in media_items]
     doc = {"run_id": ctx.run_id, "target": target, "exit_code": exit_code, "dry_run": ctx.dry_run,
            "spent_usd": round(llm.spent, 6),
            "posted": [{"id": r.get("id"), "slug": r.get("slug"), "status": r.get("status")}

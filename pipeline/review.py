@@ -1273,8 +1273,8 @@ def plan_sentence_removal(env: ReviewEnv, art: Dict[str, Any], model: Dict[str, 
 
 
 # ---- images of BOT posts: never a hold reason - credit normalised, or the image replaced through the same chain ---------------------------------
-ALLOWED_IMAGE_ORIGINS = {"theme", "handout", "promo", "collage", "youtube", "commons", "openverse", "card", "og", "brief", "flag"}
-CREDIT_OK_RE = re.compile(r"^(?:photo|poster|image|images|representative image)\b", re.I)
+ALLOWED_IMAGE_ORIGINS = {"codex_illustration", "theme", "handout", "promo", "collage", "youtube", "commons", "openverse", "card", "og", "brief", "flag"}
+CREDIT_OK_RE = re.compile(r"^(?:photo|poster|image|images|representative image|illustration)\b", re.I)
 
 
 def image_plan(art: Dict[str, Any], rec: Optional[Dict[str, Any]], content: str) -> Dict[str, Any]:
@@ -1291,6 +1291,8 @@ def image_plan(art: Dict[str, Any], rec: Optional[Dict[str, Any]], content: str)
     if credit and CREDIT_OK_RE.match(credit):
         if credit.lower().startswith("poster") and origin != "promo":
             return {"action": "replace", "reason": "a 'Poster' credit the pipeline's media record does not confirm"}
+        if credit.lower().startswith("illustration") and origin != "codex_illustration":
+            return {"action": "replace", "reason": "an 'Illustration (AI-generated)' credit the pipeline's media record does not confirm"}
         return {"action": "none", "reason": "credited"}
     if origin in ALLOWED_IMAGE_ORIGINS and rec_credit:
         return {"action": "credit", "credit": rec_credit, "reason": "credit line added from the pipeline's media record"}
