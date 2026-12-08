@@ -606,6 +606,18 @@ def process_article(cfg: Dict[str, Any], article: Dict[str, Any], api=None, dry_
         if img is None and layout == "default":
             layout, data_ = cards.pick_layout(cfg, topic, draft, corpus, hard)
             origin, cand = "card", {"credit": None, "page_url": None}
+            if layout == "default" and cfg.get("theme_graphics", True):
+                # 4. CODE-DRAWN THEME GRAPHIC (owner 2026-12-08): icons + subject name from verified facts; the plain headline card only if this fails
+                try:
+                    from . import theme
+                    tkey, icons = theme.pick(topic, hard)
+                    layout, data_ = "theme", dict(base, icons=icons, subject=theme.subject_name(topic, corpus))
+                    cards.render("theme", data_)                      # fail early (missing icon files etc.) -> the plain card below
+                    origin = "theme"
+                    result.setdefault("image_notes", []).append(f"theme graphic: {tkey} icons {icons}")
+                except Exception as e:
+                    log.warning("theme graphic failed for %r: %s", topic["topic"], e)
+                    layout, data_ = "default", dict(base)
         if img is None:   # designed card (layouts above, or the default headline card): render both variants
             variants = cards.render_variants(layout, data_)
             img = variants["wide"]
@@ -617,7 +629,7 @@ def process_article(cfg: Dict[str, Any], article: Dict[str, Any], api=None, dry_
                 variants["square"].save(out_dir / f"{stem}-1080x1080.png")
         credit = cand["credit"]
         framed = credit if (cfg.get("media_layout") == "branded" and origin == "og") else None
-        data, ctype, ext = prepare_upload(img, framed, "PNG" if origin == "card" else "JPEG")
+        data, ctype, ext = prepare_upload(img, framed, "PNG" if origin in ("card", "theme") else "JPEG")
         result.update(image_origin=origin, content_type=ctype, bytes=len(data))
         if dry_run or api is None:
             result.update(image_source=origin, image_credit=credit, image_source_url=cand["page_url"],

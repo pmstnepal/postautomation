@@ -394,3 +394,58 @@ def test_image_notes_explain_why_no_poster_or_handout():
                                  lambda u, mx, **k: (_ for _ in ()).throw(RuntimeError("offline")))
     notes = " | ".join(item.get("image_notes") or [])
     assert "poster:" in notes and "handout:" in notes, notes
+
+
+# ---- theme graphics (owner 2026-12-08) ----------------------------------------------------------------------------------------------------
+from pipeline import theme  # noqa: E402
+
+
+@pytest.mark.parametrize("title,cat,key,first", [
+    ("Kabaddi 5 leads Nepali box office", "entertainment", "film", "clapperboard"),
+    ("Nepal beat Bahrain in T20 cricket", "sports", "cricket", "cricket"),
+    ("Singer releases new song and album", "entertainment", "music", "mic-vocal"),
+    ("Nepali-American community marks Nepal Day", "housing-rental", "community", "users"),
+    ("Tihar festival lamps light Kathmandu", "nepal-news", "festival", "lamp"),
+    ("Remittance and bank deposits rise", "nepal-news", "business", "chart-line"),
+])
+def test_theme_pick_by_story_terms_and_category(title, cat, key, first):
+    k, icons = theme.pick({"topic": title, "search_query": title, "category": cat})
+    assert k == key and icons[0] == first and 2 <= len(icons) <= 4
+
+
+def test_hard_news_gets_neutral_place_icons_only():
+    k, icons = theme.pick({"topic": "Flood kills villagers, police fire tear gas", "category": "nepal-news"}, hard=True)
+    assert set(icons) <= set(theme.NEUTRAL)
+
+
+def test_all_theme_icons_ship_with_the_licence():
+    names = {n for _k, (_r, ics) in theme.THEMES.items() for n in ics} - set(theme.DRAWN)
+    missing = [n for n in names if not (theme.ICON_DIR / f"{n}.png").exists()]
+    assert not missing, missing
+    assert "ISC" in (theme.ICON_DIR / "LICENSE-lucide.txt").read_text(encoding="utf-8")
+
+
+def test_subject_name_only_from_verified_facts():
+    class C:
+        norm = "kabaddi 5 earned 13 crore"
+    t = {"topic": "Kabaddi 5 and Mystery Star lead box office", "search_query": "Kabaddi 5 box office", "category": "entertainment"}
+    assert theme.subject_name(t, C()) == "Kabaddi 5"
+    assert theme.subject_name({"topic": "Zork Qux leads", "category": "entertainment"}, C()) == ""
+
+
+@pytest.mark.parametrize("size", [(1200, 630), (1080, 1080)])
+def test_theme_card_renders_without_logo_text(size):
+    img = cards.render("theme", {"headline": "Kabaddi 5 leads", "category": "entertainment", "icons": ["clapperboard", "film", "cricket", "flags"],
+                                 "subject": "Kabaddi 5"}, size)
+    assert img.size == size
+
+
+def test_chain_ends_in_a_theme_graphic_then_plain_card(monkeypatch):
+    from tests.test_image_cards import article, source, topic as mk_topic
+    t = mk_topic(topic="Kabaddi 5 leads box office", search_query="Kabaddi 5", sources=[source(images=[])])
+    off = lambda u, mx, **k: (_ for _ in ()).throw(RuntimeError("offline"))
+    item = media.process_article(cfgmod.load_config(None, {}, env={}), article(t, "Kabaddi 5 leads box office", "<p>Kabaddi 5 earned 13 crore.</p>"), None, True, off)
+    assert item["image_origin"] == "theme" and item["image_credit"] is None
+    monkeypatch.setattr(theme, "theme_card", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+    item = media.process_article(cfgmod.load_config(None, {}, env={}), article(t, "Kabaddi 5 leads box office", "<p>x</p>"), None, True, off)
+    assert item["image_origin"] == "card"

@@ -175,8 +175,8 @@ Image chain v2 (`media.py`, owner 2026-12-08; no logo, wordmark or site text on 
 (portrait + poster keyword; event/cast/agency/photographer-credited images rejected; blurred copy as background, sharp poster only scaled, headline in a band
 beside/below; credit `Poster: <subject> / via <publisher>`); (1a) shared HANDOUT: the same image (perceptual hash) on >= 2 independent outlets with no agency or
 named-photographer credit anywhere, not for hard news, <= 6 extra fetches (`handout_images`; credit `Image: via <A>, <B>`); (2) COLLAGE of 2-4 allowed images
-(official YouTube thumbnail, Commons/Openverse CC0/BY/BY-SA, PD flags; credit `Images: ...`); (3) a single allowed photo with a headline band; (4) a designed card,
-last resort. Hard news: designed card or a CC photo of a place only. Reviewer (bot posts): an image problem is never a hold reason - a missing/malformed credit is
+(official YouTube thumbnail, Commons/Openverse CC0/BY/BY-SA, PD flags; credit `Images: ...`); (3) a single allowed photo with a headline band; (4) a CODE-DRAWN THEME GRAPHIC (`theme.py`: gradient + dhaka-style pattern + 2-4 Lucide icons from `assets/icons/`
+(ISC, `tools/build_icons.py`) + the verified subject name + headline band; no credit, origin `theme`; neutral icons for hard news); (5) the plain headline card only if that fails. Hard news: designed card or a CC photo of a place only. Reviewer (bot posts): an image problem is never a hold reason - a missing/malformed credit is
 added from the media record; a disallowed or missing image is replaced through the same chain and published (`review.repair_images`); users' posts are only flagged.
 Details: `/news-image` skill.
 

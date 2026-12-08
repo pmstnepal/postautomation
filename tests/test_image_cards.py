@@ -71,7 +71,7 @@ HEADLINES = ["Kabaddi 5 Nepali movie tops box office with over 13 crore", "рдире
 
 def layout_data(layout, headline):
     base = {"headline": headline, "category": "entertainment"}
-    return {"default": base, "number": dict(base, number="13", unit="crore"),
+    return {"theme": dict(base, icons=["clapperboard", "film", "ticket"], subject="Kabaddi 5"), "default": base, "number": dict(base, number="13", unit="crore"),
             "quote": dict(base, quote="There were only five to ten people in the shows they were given.", attribution="Tripti Giri"),
             "score": dict(base, category="sports", team_a="Nepal", team_b="Uganda", result="won by 66 runs"),
             "poster": dict(base, poster=Image.new("RGB", (600, 900), (10, 160, 60)), credit="Poster: Kabaddi 5 / via Ratopati English"),
@@ -228,14 +228,14 @@ def test_chain_designed_number_card_then_photo_then_default(tmp_path):
     plain = topic(topic="Nepali film festival opens in Dallas", search_query="Nepali film festival Dallas", focus_keyword="Dallas festival",
                   sources=[source(text="The Nepali film festival opens in Dallas on Saturday.", title="Dallas festival")])
     item2 = media.process_article(C, article(plain, "Nepali film festival opens in Dallas", "<p>x</p>"), None, True, fetch_stub({}))
-    assert item2["image_source"] == "card" and item2["card_layout"] == "default"                      # no photo available -> headline card
+    assert item2["image_source"] == "theme" and item2["card_layout"] == "theme"                      # no photo available -> headline card
 
 
 def test_chain_hard_news_never_gets_promo_or_photo():
     t = topic(category="nepal-news", topic_class="disaster", sources=[source(images=[POSTER])])
     calls = []
     item = media.process_article(C, article(t, "Flood hits Terai districts", "<p>x</p>"), None, True, fetch_stub({POSTER["src"]: png()}, calls))
-    assert item["image_source"] == "card" and item["card_layout"] == "default" and calls == []
+    assert item["image_source"] == "theme" and item["card_layout"] == "theme" and calls == []
 
 
 def test_chain_commons_photo_is_labelled_representative_and_credited(monkeypatch):

@@ -212,7 +212,7 @@ def test_ready_image_sets_imagekey_and_polls_thumb_webp():
             raise OSError("404")
         return b"x", "image/webp"
     item = media.process_article(_cfg_card_only(), article(), api, False, fetch, "https://cdn.example", clk.sleep, clk.now)
-    assert item["imageKey"] == f"media/u/{UUID}" and item["image_source"] == "card"
+    assert item["imageKey"] == f"media/u/{UUID}" and item["image_source"] == "theme"
     assert polled[0] == f"https://cdn.example/media/u/{UUID}/thumb.webp" and len(polled) == 3
     name, ctype, size = api.uploads[0]
     assert ctype == "image/png" and name.endswith(".png") and size > 0
@@ -274,7 +274,7 @@ def test_og_not_fetched_when_domain_not_cleared():
         raise OSError("offline")
     item = media.process_article(cfg(), article(), None, True, fetch)
     assert all("reuters.com/img.png" not in u for u in fetched)
-    assert item["image_source"] == "card"
+    assert item["image_source"] == "theme"
 
 
 def _info(lic, artist, nonfree="", restr="", mime="image/jpeg", width=2000, name="F"):
@@ -336,7 +336,7 @@ def test_card_is_1200x630_and_fallback_has_no_credit():
     out = Image.open(io.BytesIO(data))
     assert out.size == (1200, 630) and ctype == "image/png" and ext == ".png"
     item = media.process_article(cfg(), article(), None, True, no_net)
-    assert item["image_source"] == "card" and item["image_credit"] is None
+    assert item["image_source"] == "theme" and item["image_credit"] is None
     content = publisher.build_payload(cfg(), article(), item, "pending")["content"]
     assert "Photo:" not in content
 

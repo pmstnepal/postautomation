@@ -1273,7 +1273,7 @@ def plan_sentence_removal(env: ReviewEnv, art: Dict[str, Any], model: Dict[str, 
 
 
 # ---- images of BOT posts: never a hold reason - credit normalised, or the image replaced through the same chain ---------------------------------
-ALLOWED_IMAGE_ORIGINS = {"promo", "collage", "youtube", "commons", "openverse", "card", "og", "brief", "flag"}
+ALLOWED_IMAGE_ORIGINS = {"theme", "handout", "promo", "collage", "youtube", "commons", "openverse", "card", "og", "brief", "flag"}
 CREDIT_OK_RE = re.compile(r"^(?:photo|poster|image|images|representative image)\b", re.I)
 
 

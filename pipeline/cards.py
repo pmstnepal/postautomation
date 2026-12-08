@@ -334,7 +334,12 @@ def photo_card(size, data) -> Image.Image:
     return img
 
 
-LAYOUTS = {"default": default_card, "number": number_card, "quote": quote_card, "score": score_card, "poster": poster_card,
+def theme_card(size, data) -> Image.Image:
+    from . import theme
+    return theme.theme_card(size, data)
+
+
+LAYOUTS = {"theme": theme_card, "default": default_card, "number": number_card, "quote": quote_card, "score": score_card, "poster": poster_card,
            "photo": photo_card, "collage": collage_card}
 
 

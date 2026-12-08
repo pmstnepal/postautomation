@@ -221,6 +221,7 @@ media_groups:                     # outlets under common ownership count as ONE 
   ratopati: [ratopati.com, english.ratopati.com]
   himalayan: [thehimalayantimes.com]
   gorkhapatra: [risingnepaldaily.com, gorkhapatraonline.com]   # state-owned Gorkhapatra Corporation
+theme_graphics: true                # code-drawn theme graphic (open-licence icons + subject name) before the plain headline card
 handout_images: true               # the same image on >= 2 independent outlets with no agency/photographer credit may be used (credit "Image: via A, B")
 promo_images: true                 # allow official promo/poster images (credited "Poster: <subject> / via <publisher>")
 openverse: true                    # Openverse photo search (CC0 / CC BY / CC BY-SA only) next to Wikimedia Commons
