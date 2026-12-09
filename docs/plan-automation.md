@@ -24,7 +24,7 @@ This document outlines the complete automation strategy for the Nepali Entertain
 | **Content Processor** | AI content enhancement and SEO | `ai_processors/content_processor.py` |
 | **Cognito Client** | AWS Cognito authentication | `api_integration/cognito_client.py` |
 | **PMST API Client** | Posts content to PMST platform | `api_integration/pmst_api.py` |
-| **Blogger Poster** | Posts to Blogger platform | `blogger_news_poster.py` |
+| ~~**Blogger Poster**~~ | ~~Posts to Blogger platform~~ (removed 2026-12-09: owner does not use Blogger, out of scope) | ~~`blogger_news_poster.py`~~ |
 
 ---
 
@@ -33,7 +33,7 @@ This document outlines the complete automation strategy for the Nepali Entertain
 ### Phase 1: Authentication
 1. Authenticate with AWS Cognito using configured credentials
 2. Obtain tokens for PMST API access
-3. Validate Blogger OAuth credentials (if enabled)
+3. ~~Validate Blogger OAuth credentials (if enabled)~~ (Blogger removed 2026-12-09)
 
 ### Phase 2: Content Discovery
 1. Scrape news from configured Nepali entertainment sources
@@ -125,7 +125,7 @@ Runs locally via `run_pipeline.bat` + Windows Task Scheduler; credentials local 
 
 ### Log Files
 - `entertainment_automation.log` - Main execution logs
-- `news_log.json` - Processed content tracking
+- ~~`news_log.json` - Processed content tracking~~ (Blogger log, removed 2026-12-09)
 
 ### Statistics
 The system tracks:
@@ -162,7 +162,7 @@ The system tracks:
 
 ### Methods
 1. **Content ID Hashing** - MD5 hash of normalized content
-2. **URL Tracking** - Store processed URLs in `news_log.json`
+2. **URL Tracking** - ~~Store processed URLs in `news_log.json`~~ (removed 2026-12-09; the pipeline uses runs/content_history.json)
 3. **Slug Checking** - Verify article doesn't exist in PMST API
 4. **Title Similarity** - Fuzzy matching for near-duplicates
 
@@ -176,7 +176,7 @@ The system tracks:
 - Image upload support
 - Category and tag management
 
-### Blogger
+### ~~Blogger~~ (removed 2026-12-09, out of scope)
 - OAuth 2.0 authentication
 - HTML content posting
 - Image embedding
