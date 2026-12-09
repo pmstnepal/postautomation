@@ -15,7 +15,7 @@ import feedparser
 import requests
 from bs4 import BeautifulSoup
 
-from .common import (GNEWS, gnews_get, strip_disclaimers, allow_key, allow_lookup, fetch_feed, host_of, is_google_news_host, redact_url,
+from .common import (GNEWS, gnews_get, scaled_gnews_cap, strip_disclaimers, allow_key, allow_lookup, fetch_feed, host_of, is_google_news_host, redact_url,
                      registrable_domain)
 from . import relevance, source_policy, syndication
 from .config import category_limits
@@ -545,7 +545,6 @@ def gather_topic(topic: Dict[str, Any], cfg: Dict[str, Any], allow: Dict[str, in
         out.sort(key=lambda c: c[0])
         return out
 
-    cands = resolve(news_search(topic["search_query"], int(cfg["recency_hours"])))
     max_groups = int(cfg["max_sources_per_topic"])
     fetched = list(seed or [])   # brief links (already fetched, allowlisted) count like any other source
     domains = {registrable_domain(x["url"]) for x in fetched}
@@ -598,6 +597,19 @@ def gather_topic(topic: Dict[str, Any], cfg: Dict[str, Any], allow: Dict[str, in
         return sources[:max_groups]
 
     max_fetch = max_groups * 3   # wire copies are fetched too, so allow a few extra fetches
+    sources = independent()
+    need0, _r0 = source_policy.required(cfg, topic, sources)
+    diag["google_news"] = "not needed: the discovery portals' own article(s) already meet the source policy"
+    cands = []
+    if not (sources and len(sources) >= need0):          # Google News only for topics that still lack sources
+        diag["google_news"] = "searched"
+        try:
+            cands = resolve(news_search(topic["search_query"], int(cfg["recency_hours"])))
+        except Exception as ex:
+            if not fetched:
+                raise
+            diag["google_news"] = f"unavailable ({short_error(ex)}); relying on the discovery source(s)"
+            cands = []
     collect(cands, max_fetch)
     sources = independent()
     need, rule = source_policy.required(cfg, topic, sources)
@@ -662,6 +674,57 @@ def fetch_link_sources(urls, cfg: Dict[str, Any], allow, fetch=fetch_html, requi
     return out
 
 
+def discovery_seed(t: Dict[str, Any], cfg: Dict[str, Any], allow: Dict[str, int], fetch: Callable = fetch_html, limit: int = 5) -> List[Dict[str, Any]]:
+    """The portals' OWN articles behind a discovery topic become source #1 (owner 2026-12-08): every discovery link whose host is trusted FOR THIS CATEGORY
+    (base allowlist <= max tier, or the entertainment-tier portals / sports official bodies by their category lists) is fetched through the SSRF-guarded fetch,
+    extracted and relevance-gated like any other source. Stops once the category's source policy is met, so no Google News search is needed."""
+    cat = t.get("category")
+    out: List[Dict[str, Any]] = []
+    for u in list(t.get("discovery_links") or [])[:limit]:
+        if source_policy.evidence_tier(u, cfg, cat, allow) is None:
+            continue
+        dom = registrable_domain(u)
+        if any(registrable_domain(x["url"]) == dom for x in out):
+            continue
+        try:
+            final, html = fetch(u)
+            tier = source_policy.evidence_tier(final, cfg, cat, allow)
+            if tier is None:
+                continue
+            s_ = extract_source(final, html, int(cfg["source_token_cap"]))
+        except Exception as ex:
+            log.info("discovery link skipped %s: %s", redact_url(u), ex)
+            continue
+        if not s_:
+            continue
+        covers, why = relevance.source_covers_topic(t, s_, cfg)
+        if not covers:
+            log.info("discovery link %s rejected as irrelevant: %s", registrable_domain(final), why)
+            continue
+        s_.update(tier=tier, publisher=s_.get("publisher") or dom, from_discovery=True, url=u, domain=registrable_domain(final))
+        out.append(s_)
+        need, _r = source_policy.required(cfg, t, out)
+        if len(out) >= need and len(out) >= 1:
+            break
+    return out
+
+
+def match_discovery(topic: Dict[str, Any], cands: List[Dict[str, Any]], used: List[str]) -> Optional[str]:
+    """ONE more discovery-feed item about the same story (another portal), for the second source of soft news before Google News is tried:
+    a candidate whose headline shares a named entity with the topic or is a near-duplicate headline, on a host not used yet."""
+    used_dom = {registrable_domain(u) for u in used}
+    ents = set(relevance.entities(topic))
+    for c in cands:
+        u = c.get("url") or ""
+        if not str(c.get("source", "")).startswith("discovery:") or not u or registrable_domain(u) in used_dom:
+            continue
+        text = str(c.get("text") or "")
+        shared = ents & set(relevance.entities({"topic": text}))
+        if shared or syndication.title_similarity(text, str(topic.get("topic") or "")) >= 0.5:
+            return u
+    return None
+
+
 def gather_brief_topic(ctx, t, cfg, allow, stats, pindex, rejected, seen, fetch=fetch_html, news_search=None):
     from . import brief as briefmod
     b = briefmod.load_for_topic(ctx.root, t)
@@ -714,10 +777,13 @@ def run(ctx) -> Dict[str, Any]:
     candidate_sources: Dict[str, list] = {}
     reset_decoder()
     configure_fetch(cfg)
-    GNEWS.begin("gather", int(cfg.get("google_news_max_gather_queries", 40)))
+    n_req = sum(limits_.values()) if (limits_ := category_limits(cfg)) else int(cfg.get("max_articles_per_run", 3))
+    GNEWS.begin("gather", scaled_gnews_cap(int(cfg.get("google_news_max_gather_queries", 40)), n_req, 4, 3.0))
     limits = category_limits(cfg)
     n_cat: Counter = Counter()
-    for t in ctx.read("scout")["topics"]:
+    scout_out = ctx.read("scout")
+    scout_cands = list(scout_out.get("candidates") or [])
+    for t in scout_out["topics"]:
         if limits and n_cat[t.get("category")] >= limits.get(t.get("category"), 0) + 1:   # N + 1: one spare per category
             continue
         seen: list = []
@@ -728,7 +794,11 @@ def run(ctx) -> Dict[str, Any]:
                 g = gather_brief_topic(ctx, t, cfg, allow, stats, pindex, rejected, seen)
             else:
                 # a discovery link is evidence ONLY when its own domain is already allowlisted (then it is a normal source)
-                seed = fetch_link_sources((t.get("discovery_links") or [])[:3], cfg, allow, lambda u: fetch_html(u), require_allowed=True)
+                seed = discovery_seed(t, cfg, allow, lambda u: fetch_html(u))
+                if seed and source_policy.required(cfg, t, seed)[0] > len(seed):   # e.g. soft news with only a tier-2 article: ONE more portal first
+                    more = match_discovery(t, scout_cands, [x["url"] for x in seed])
+                    if more:
+                        seed += discovery_seed(dict(t, discovery_links=[more]), cfg, allow, lambda u: fetch_html(u), 1)
                 g = gather_topic(t, cfg, allow, stats=stats, publisher_index=pindex, rejected=rejected, seen=seen, diag=diag,
                                  seed=seed or None)
         except Exception as e:  # e.g. Google News RSS unreachable: record and move on

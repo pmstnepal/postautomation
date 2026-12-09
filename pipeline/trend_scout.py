@@ -243,6 +243,35 @@ def collect_candidates(cfg: Dict[str, Any], youtube_api_key: Optional[str] = Non
             trends += keep
         except Exception as e:
             fail(f"Trends RSS {geo}", e)
+    disc_items: List[Dict[str, Any]] = []
+    per_feed: List[List[Dict[str, Any]]] = []
+    if cfg.get("discovery_enabled", True):
+        feed_errors = []
+        feeds = cfg.get("discovery_feeds") or []
+        for f in feeds:
+            try:
+                got = discovery_rss(f, int(cfg["recency_hours"]), int(cfg.get("discovery_max_items_per_feed", 6)), fetch)
+                counts[f"discovery:{feed_host(f['url'])}"] = {"fetched": got["fetched"], "in_window": got["in_window"],
+                                                              "used": len(got["items"])}
+                per_feed.append(got["items"])
+            except Exception as e:   # one broken feed never fails the run
+                msg = f"{type(e).__name__}: {redact_url(str(e))}"[:200]
+                log.warning("discovery feed %s failed: %s", f.get("url"), msg)
+                feed_errors.append({"feed": f.get("url"), "error": msg})
+        disc_items = interleave(per_feed)   # round-robin across feeds: 23 feeds must not starve each other at the cap
+        try:   # items whose own link is already on the allowlist first: that link seeds source #1 in gather
+            from .source_gatherer import build_allowlist
+            from . import source_policy
+            allow = build_allowlist(cfg)
+            for it in disc_items:   # trusted FOR ITS CATEGORY: entertainment-tier portals count for entertainment-hinted items
+                cat_ = "entertainment" if it.get("category_hint") == "entertainment" else None
+                it["trusted_link"] = source_policy.evidence_tier(it["url"], cfg, cat_, allow) is not None
+            disc_items.sort(key=lambda it: not it.get("trusted_link"))
+        except Exception as e:
+            log.info("discovery trust tagging skipped: %s", e)
+        if discovery is not None:
+            discovery.update(feeds=len(feeds), items=len(disc_items), feed_errors=feed_errors)
+
     news: List[Dict[str, Any]] = []
     cat_news: Dict[str, List[Dict[str, Any]]] = {}
     seen_news: set = set()
@@ -252,7 +281,14 @@ def collect_candidates(cfg: Dict[str, Any], youtube_api_key: Optional[str] = Non
     if limits:   # per-category terms ONLY for the categories requested in this run, bounded per category, FIRST
         per = max(0, int(cfg.get("max_queries_per_category", 8)))
         for cat in limits:
-            for term in ((cfg.get("category_search_terms") or {}).get(cat) or [])[:per]:
+            terms_ = ((cfg.get("category_search_terms") or {}).get(cat) or [])[:per]
+            if cat == "entertainment":   # the portals' own articles are sources (1 is enough): Google News is optional enrichment only
+                ready = sum(1 for it in disc_items if it.get("category_hint") == "entertainment" and it.get("trusted_link"))
+                if ready >= max(2, 2 * limits[cat]):
+                    counts["google_news_entertainment_skipped"] = f"{ready} trusted entertainment portal items found by discovery"
+                    continue
+                terms_ = terms_[:2]
+            for term in terms_:
                 if term.lower() not in have:
                     have.add(term.lower())
                     queries.append((term, cat))
@@ -282,33 +318,6 @@ def collect_candidates(cfg: Dict[str, Any], youtube_api_key: Optional[str] = Non
                 counts["google_news_budget_exhausted"] = str(e)
             except Exception as e:
                 fail(f"News RSS {kw!r} {ed}", e)
-
-    disc_items: List[Dict[str, Any]] = []
-    per_feed: List[List[Dict[str, Any]]] = []
-    if cfg.get("discovery_enabled", True):
-        feed_errors = []
-        feeds = cfg.get("discovery_feeds") or []
-        for f in feeds:
-            try:
-                got = discovery_rss(f, int(cfg["recency_hours"]), int(cfg.get("discovery_max_items_per_feed", 6)), fetch)
-                counts[f"discovery:{feed_host(f['url'])}"] = {"fetched": got["fetched"], "in_window": got["in_window"],
-                                                              "used": len(got["items"])}
-                per_feed.append(got["items"])
-            except Exception as e:   # one broken feed never fails the run
-                msg = f"{type(e).__name__}: {redact_url(str(e))}"[:200]
-                log.warning("discovery feed %s failed: %s", f.get("url"), msg)
-                feed_errors.append({"feed": f.get("url"), "error": msg})
-        disc_items = interleave(per_feed)   # round-robin across feeds: 23 feeds must not starve each other at the cap
-        try:   # items whose own link is already on the allowlist first: that link seeds source #1 in gather
-            from .source_gatherer import build_allowlist, tier_for
-            allow = build_allowlist(cfg)
-            for it in disc_items:
-                it["trusted_link"] = tier_for(it["url"], allow, int(cfg["max_trust_tier"])) is not None
-            disc_items.sort(key=lambda it: not it.get("trusted_link"))
-        except Exception as e:
-            log.info("discovery trust tagging skipped: %s", e)
-        if discovery is not None:
-            discovery.update(feeds=len(feeds), items=len(disc_items), feed_errors=feed_errors)
 
     yt_cands: List[Dict[str, Any]] = []
     yt = cfg.get("youtube", {})
@@ -352,6 +361,8 @@ def collect_candidates(cfg: Dict[str, Any], youtube_api_key: Optional[str] = Non
     return out[: int(cfg["max_candidates"])]
 
 
+INTERNATIONAL_SCREEN = re.compile(r"\b(pope|vatican|pontiff|papal|cardinal|white house|trump|biden|harris|putin|zelensky|ukraine|gaza|israel|hamas|hezbollah|nato|"
+                                  r"brexit|kremlin|european union|security council|g7|g20|wall street|nasdaq|fed rate|prime minister of (?:the )?(?:uk|britain|japan|canada))\b", re.I)
 FOREIGN_SCREEN = re.compile(r"\b(tamil|telugu|kannada|malayalam|bollywood|hollywood|kollywood|tollywood|sandalwood|mollywood)\b", re.I)
 
 
@@ -361,6 +372,8 @@ def nepal_relevance(t: Dict[str, Any], cfg: Dict[str, Any]):
     foreign-industry headline (Tamil, Bollywood...) needs the marker IN THE HEADLINE itself."""
     terms = [x.lower() for x in (cfg.get("nepal_relevance_terms") or [])]
     head = str(t.get("topic", "")).lower()
+    if INTERNATIONAL_SCREEN.search(head) and not re.search(r"nepali|nepalese|नेपाली", head):
+        return False, "international story (Vatican / world leaders / foreign conflicts ...) with Nepal only in passing: the Nepal angle is not the subject"
     body = " ".join([head, str(t.get("search_query", "")), str(t.get("focus_keyword", "")), " ".join(map(str, t.get("tags") or []))]).lower()
     in_head = any(x in head for x in terms)
     if FOREIGN_SCREEN.search(head) and not in_head:
@@ -436,7 +449,7 @@ def score_candidates(llm, cfg: Dict[str, Any], candidates: List[Dict[str, Any]],
                and 0 <= i < len(candidates)]
         mine = [candidates[i] for i in idx if candidates[i].get("discovery_host")]
         t["discovered_via"] = sorted({c["discovery_host"] for c in mine})   # a signal, never a source
-        t["discovery_links"] = list(dict.fromkeys(c["url"] for c in mine))[:3]
+        t["discovery_links"] = list(dict.fromkeys(c["url"] for c in mine))[:5]
         ok, why = nepal_relevance(t, cfg)
         if not ok:   # deterministic check behind the prompt rule (a discovery item is Nepal by source)
             if excluded is not None:
@@ -455,7 +468,10 @@ def run(ctx, youtube_api_key: Optional[str] = None) -> Dict[str, Any]:
     counts: Dict[str, Any] = {}
     discovery: Dict[str, Any] = {}
     GNEWS.configure(ctx.cfg)
-    GNEWS.begin("scout", int(ctx.cfg.get("google_news_max_queries", 16)))
+    from .common import scaled_gnews_cap
+    lim_ = category_limits(ctx.cfg)
+    n_req = sum(lim_.values()) if lim_ else int(ctx.cfg.get("max_articles_per_run", 3))
+    GNEWS.begin("scout", scaled_gnews_cap(int(ctx.cfg.get("google_news_max_queries", 16)), n_req, 3, 2.0))
     cands = collect_candidates(ctx.cfg, youtube_api_key, errors, counts, discovery)
     if not cands:
         out = {"candidates": [], "topics": []}

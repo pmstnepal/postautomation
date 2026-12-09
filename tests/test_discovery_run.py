@@ -132,6 +132,10 @@ def test_second_429_raises_and_is_counted_and_other_errors_are_not_retried():
     with pytest.raises(requests.HTTPError):
         GNEWS.get(lambda u: (n.append(1), (_ for _ in ()).throw(_http_error(429)))[1], "u")
     assert len(n) == 2 and GNEWS.snapshot("gather")["rate_limited"] == 2
+    assert GNEWS.stopped and GNEWS.snapshot("gather")["stopped_after_429"] == 1                  # the first 429 stops further Google News calls
+    with pytest.raises(GoogleNewsBudget):
+        GNEWS.get(lambda u: 1 / 0, "u")
+    GNEWS.stopped = False
     n.clear()
     with pytest.raises(requests.HTTPError):
         GNEWS.get(lambda u: (n.append(1), (_ for _ in ()).throw(_http_error(500)))[1], "u")

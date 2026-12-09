@@ -1,0 +1,481 @@
+{
+ "requested": {
+  "entertainment": 2,
+  "nepal-news": 2,
+  "sports": 2
+ },
+ "topics": [
+  {
+   "topic": "Nepal vs UAE cricket World Cup qualifier play-off",
+   "search_query": "Nepal UAE cricket World Cup qualifier",
+   "focus_keyword": "Nepal vs UAE cricket",
+   "category": "sports",
+   "topic_class": "events",
+   "discovery_links": [],
+   "discovered_via": [],
+   "tags": [
+    "Nepal cricket",
+    "World Cup qualifier",
+    "UAE"
+   ]
+  },
+  {
+   "topic": "Nepal vs Uganda cricket World Cup qualifier play-off",
+   "search_query": "Nepal Uganda cricket qualifier playoff",
+   "focus_keyword": "Nepal vs Uganda cricket",
+   "category": "sports",
+   "topic_class": "events",
+   "discovery_links": [],
+   "discovered_via": [],
+   "tags": [
+    "Nepal cricket",
+    "Uganda",
+    "World Cup qualifier"
+   ]
+  },
+  {
+   "topic": "Nepali Congress Deuba group convention elects Shashank Koirala",
+   "search_query": "Nepali Congress Deuba group convention Shashank Koirala",
+   "focus_keyword": "Nepali Congress convention 2026",
+   "category": "nepal-news",
+   "topic_class": "politics",
+   "discovery_links": [
+    "http://english.ratopati.com/story/90088/deuba-congress-general-convention-this-is-the-election-schedule",
+    "http://english.ratopati.com/story/90075/10-news-at-10-ordinance-issued-no-consensus-on-elections",
+    "https://www.ratopati.com/story/610498/deuba-congress-general-convention-this-is-the-election-schedule"
+   ],
+   "discovered_via": [
+    "english.onlinekhabar.com",
+    "english.ratopati.com",
+    "khabarhub.com",
+    "onlinekhabar.com",
+    "ratopati.com",
+    "thuloparda.com"
+   ],
+   "tags": [
+    "Nepali Congress",
+    "Deuba",
+    "politics Nepal"
+   ]
+  },
+  {
+   "topic": "Nepal Infrastructure Summit 2026 begins in Kathmandu",
+   "search_query": "Nepal Infrastructure Summit 2026 Kathmandu",
+   "focus_keyword": "Nepal Infrastructure Summit 2026",
+   "category": "nepal-news",
+   "topic_class": "official",
+   "discovery_links": [
+    "http://english.ratopati.com/story/90087/nepal-infrastructure-conference-to-be-inaugurated-by-prime-minister-shah-from-today",
+    "https://english.onlinekhabar.com/nitin-gadkari-arrives-kathmandu.html"
+   ],
+   "discovered_via": [
+    "english.onlinekhabar.com",
+    "english.ratopati.com"
+   ],
+   "tags": [
+    "Nepal",
+    "infrastructure",
+    "Balen Shah",
+    "summit"
+   ]
+  },
+  {
+   "topic": "Nepal flash floods death toll and DNA identification of victims",
+   "search_query": "Nepal flood victims DNA remains families",
+   "focus_keyword": "Nepal flood victims",
+   "category": "nepal-news",
+   "topic_class": "disaster",
+   "discovery_links": [],
+   "discovered_via": [],
+   "tags": [
+    "Nepal floods",
+    "disaster",
+    "victims",
+    "DNA"
+   ]
+  },
+  {
+   "topic": "Nepali films struggle with slow box office collections",
+   "search_query": "Nepali films box office collections",
+   "focus_keyword": "Nepali movies box office",
+   "category": "entertainment",
+   "topic_class": "culture",
+   "discovery_links": [],
+   "discovered_via": [],
+   "tags": [
+    "Nepali cinema",
+    "box office",
+    "Nepali films"
+   ]
+  },
+  {
+   "topic": "Pope Leo XIV creates first Catholic diocese in Nepal",
+   "search_query": "Pope Leo first Catholic diocese Nepal",
+   "focus_keyword": "Nepal Catholic diocese bishop",
+   "category": "nepal-news",
+   "topic_class": "community",
+   "discovery_links": [],
+   "discovered_via": [],
+   "tags": [
+    "Nepal",
+    "Catholic",
+    "Vatican",
+    "bishop"
+   ]
+  },
+  {
+   "topic": "Kabaddi 5 dominates Nepali box office with over 13 crore",
+   "search_query": "Kabaddi 5 Nepali movie box office",
+   "focus_keyword": "Kabaddi 5 Nepali film",
+   "category": "entertainment",
+   "topic_class": "culture",
+   "discovery_links": [],
+   "discovered_via": [],
+   "tags": [
+    "Nepali film",
+    "box office",
+    "Kabaddi 5"
+   ]
+  },
+  {
+   "topic": "Peak power for Phunjo Lama, first Nepali female long-line rescuer",
+   "search_query": "Phunjo Lama Nepali female rescuer Everest",
+   "focus_keyword": "Phunjo Lama Everest",
+   "category": "nepal-news",
+   "topic_class": "community",
+   "discovery_links": [
+    "https://nepalitimes.com/peak-power-for-phunjo-lama"
+   ],
+   "discovered_via": [
+    "nepalitimes.com"
+   ],
+   "tags": [
+    "Nepali women",
+    "Everest",
+    "inspiration"
+   ]
+  },
+  {
+   "topic": "Xtreme Energy Drink becomes title sponsor of Nepal Football League",
+   "search_query": "Nepal Football League sponsorship deal",
+   "focus_keyword": "Nepal Football League sponsor",
+   "category": "sports",
+   "topic_class": "events",
+   "discovery_links": [
+    "https://nepalitimes.com/xtreme-energy-drink-nfl"
+   ],
+   "discovered_via": [
+    "nepalitimes.com"
+   ],
+   "tags": [
+    "Nepal football",
+    "sponsorship",
+    "NFL"
+   ]
+  },
+  {
+   "topic": "Tunnel 26 Nepali disaster film rebooks after postponement",
+   "search_query": "Tunnel 26 Nepali film release",
+   "focus_keyword": "Tunnel 26 Nepali movie",
+   "category": "entertainment",
+   "topic_class": "culture",
+   "discovery_links": [
+    "https://artistkhabar.com/content/41135/"
+   ],
+   "discovered_via": [
+    "artistkhabar.com"
+   ],
+   "tags": [
+    "Nepali film",
+    "Tunnel 26",
+    "release date"
+   ]
+  },
+  {
+   "topic": "Jayaram Ghimire and Renuka sing new song Nagarkot Jaanlai",
+   "search_query": "Jayaram Ghimire new song Nagarkot",
+   "focus_keyword": "Nepali song Nagarkot Jaanlai",
+   "category": "entertainment",
+   "topic_class": "culture",
+   "discovery_links": [
+    "https://gorkhapatraonline.com/news/231902"
+   ],
+   "discovered_via": [
+    "gorkhapatraonline.com"
+   ],
+   "tags": [
+    "Nepali music",
+    "Jayaram Ghimire",
+    "new song"
+   ]
+  },
+  {
+   "topic": "Nepal Airlines faces grounding crisis as A330s face issues",
+   "search_query": "Nepal Airlines A330 grounding crisis",
+   "focus_keyword": "Nepal Airlines crisis",
+   "category": "nepal-news",
+   "topic_class": "events",
+   "discovery_links": [],
+   "discovered_via": [],
+   "tags": [
+    "Nepal Airlines",
+    "aviation",
+    "Nepal"
+   ]
+  },
+  {
+   "topic": "Ghalan's Sugat Sangeet launched",
+   "search_query": "Ghalan Sugat Sangeet Nepali music",
+   "focus_keyword": "Nepali music launch",
+   "category": "entertainment",
+   "topic_class": "culture",
+   "discovery_links": [],
+   "discovered_via": [],
+   "tags": [
+    "Nepali music",
+    "Ghalan",
+    "album launch"
+   ]
+  },
+  {
+   "topic": "Naalayak Mero Maya India tour 2026",
+   "search_query": "Naalayak Mero Maya tour 2026",
+   "focus_keyword": "Naalayak Mero Maya tour",
+   "category": "entertainment",
+   "topic_class": "events",
+   "discovery_links": [],
+   "discovered_via": [],
+   "tags": [
+    "Nepali band",
+    "concert tour",
+    "Mero Maya"
+   ]
+  },
+  {
+   "topic": "Nepal Police PUBG ban reversal, team wins medals",
+   "search_query": "Nepal Police team medals PUBG",
+   "focus_keyword": "Nepal Police medals",
+   "category": "sports",
+   "topic_class": "community",
+   "discovery_links": [],
+   "discovered_via": [],
+   "tags": [
+    "Nepal Police",
+    "sports",
+    "medals"
+   ]
+  }
+ ],
+ "discovery_candidates": [
+  {
+   "source": "discovery:english.onlinekhabar.com",
+   "text": "Thapa challenges RSP to act on its promise to restructure provincial governments - Kathmandu, December 8 The Rastriya Swatantra Party (RSP)’s proposal to hold provincial and local-level elections simultaneously has met resistance from the CPN-",
+   "url": "https://english.onlinekhabar.com/thapa-rsp-act-on-promise.html",
+   "category_hint": "mixed"
+  },
+  {
+   "source": "discovery:english.ratopati.com",
+   "text": "Nepali Congress Deuba Group Central Election Committee Publishes 15th General Convention Election Program - Kathmandu. The Central Election Committee of the Nepali Congress Deuba Group has published the election program for the 15th General...",
+   "url": "http://english.ratopati.com/story/90088/deuba-congress-general-convention-this-is-the-election-schedule",
+   "category_hint": "mixed"
+  },
+  {
+   "source": "discovery:nepalitimes.com",
+   "text": "Nepalis make it in Nigeria - The success stories of three Nepalis in Lagos, who say they want to eventually return and invest at home",
+   "url": "https://nepalitimes.com/nepalis-make-it-in-nigeria",
+   "category_hint": "mixed"
+  },
+  {
+   "source": "discovery:english.onlinekhabar.com",
+   "text": "PM Balen Shah’s reform agenda faces a crisis of credibility - The government that emerged after the Gen Z protests of September 2025 is already facing a crisis of credibility. The youth-led uprising, which spread across Ka",
+   "url": "https://english.onlinekhabar.com/pm-balen-shahs-reform-agenda-faces-a-crisis-of-credibility.html",
+   "category_hint": "mixed"
+  },
+  {
+   "source": "discovery:english.ratopati.com",
+   "text": "Nepal Infrastructure Summit 2026 Begins in Kathmandu, PM Balen Shah Inaugurates - Kathmandu. Nepal Infrastructure Summit 2026 is starting in Kathmandu from today. Prime Minister Balen Shah will inaugurate the two-day summit....",
+   "url": "http://english.ratopati.com/story/90087/nepal-infrastructure-conference-to-be-inaugurated-by-prime-minister-shah-from-today",
+   "category_hint": "mixed"
+  },
+  {
+   "source": "discovery:nepalitimes.com",
+   "text": "Xtreme Energy Drink + NFL - Xtreme Energy Drinks has become the title sponsor of the Nepal Football League(NFL) for the next 5 years. An agreement was signed between Xtreme…",
+   "url": "https://nepalitimes.com/xtreme-energy-drink-nfl",
+   "category_hint": "mixed"
+  },
+  {
+   "source": "discovery:english.onlinekhabar.com",
+   "text": "DDC employee arrested over alleged Rs 121 million embezzlement - Kathmandu, December 8 An employee of the Dairy Development Corporation (DDC) has been arrested on allegations of causing the state-owned institution losses of m",
+   "url": "https://english.onlinekhabar.com/ddc-employee-arrested.html",
+   "category_hint": "mixed"
+  },
+  {
+   "source": "discovery:english.ratopati.com",
+   "text": "Weather Forecast: Partial Influence of Western Low Pressure System - Kathmandu. Currently, there is a partial influence of the western low-pressure system in the country, the Department of Hydrology and...",
+   "url": "http://english.ratopati.com/story/90086/partial-impact-of-western-low-pressure-system-light-rain-and-snowfall-likely-in-these-three-provinces-today",
+   "category_hint": "mixed"
+  },
+  {
+   "source": "discovery:nepalitimes.com",
+   "text": "Xtreme Drink x Atif Aslam - Xtreme Drink has become the title sponsor of singer Atif Aslam's concert at Itahari. The concert titled 'Eastern Echo Featuring Atif Aslam' is…",
+   "url": "https://nepalitimes.com/xtreme-drink-x-atif-aslam",
+   "category_hint": "mixed"
+  },
+  {
+   "source": "discovery:english.onlinekhabar.com",
+   "text": "India’s Nitin Gadkari arrives in Kathmandu for Nepal Infrastructure Summit 2026 - Kathmandu, December 8 Indian Minister for Road Transport and Highways Nitin Gadkari has arrived in Kathmandu to attend the Nepal Infrastructure Summit 2026, sch",
+   "url": "https://english.onlinekhabar.com/nitin-gadkari-arrives-kathmandu.html",
+   "category_hint": "mixed"
+  },
+  {
+   "source": "discovery:english.ratopati.com",
+   "text": "Nepal Rastra Bank Sets Foreign Exchange Rates - Kathmandu. Nepal Rastra Bank has determined the foreign exchange rates for today. According to the central bank, the buying rate...",
+   "url": "http://english.ratopati.com/story/90085/foreign-currency-exchange-rates-set-for-today",
+   "category_hint": "mixed"
+  },
+  {
+   "source": "discovery:nepalitimes.com",
+   "text": "Max Tiger Winter Winergy - Max Tiger Energy Drink has launched a promotional campaign 'Winter ko Win-ergy' where customers can be eligible to win BYD car, scooter, gold…",
+   "url": "https://nepalitimes.com/max-tiger-winter-winergy",
+   "category_hint": "mixed"
+  },
+  {
+   "source": "discovery:english.onlinekhabar.com",
+   "text": "Deuba faction drops proposal to make Sher Bahadur Deuba ‘supreme leader’ - Kathmandu, December 8 The Sher Bahadur Deuba faction of the Nepali Congress has withdrawn a proposal to designate Deuba as the party’s ‘supreme leader’. Party l",
+   "url": "https://english.onlinekhabar.com/deuba-drops-supreme-leader-proposal.html",
+   "category_hint": "mixed"
+  },
+  {
+   "source": "discovery:english.ratopati.com",
+   "text": "Today's Horoscope: December 9, 2026 - Today is December 9, 2026, Wednesday. Nepal Sambat 1147. Raudra Samvatsar. Dakshinayan. Hemanta season. Shrisake 1948. Magh Shukla Paksha. Tithi-Pratipada,...",
+   "url": "http://english.ratopati.com/story/90084/how-was-your-day-today-check-your-horoscope",
+   "category_hint": "mixed"
+  },
+  {
+   "source": "discovery:nepalitimes.com",
+   "text": "Nepali scientist cited for flood research - The journal Nature recognises Mohan Bahadur Chand among 10 who shaped science in 2026",
+   "url": "https://nepalitimes.com/nepali-scientist-cited-for-flood-research",
+   "category_hint": "mixed"
+  },
+  {
+   "source": "discovery:english.onlinekhabar.com",
+   "text": "Deuba faction introduces ‘supreme leader’ provision in Nepali Congress statute - Kathmandu, December 8 The Sher Bahadur Deuba faction of the Nepali Congress has introduced a provision for a ‘supreme leader’ in the party statute, paving the w",
+   "url": "https://english.onlinekhabar.com/deuba-faction-supreme-leader-provision.html",
+   "category_hint": "mixed"
+  },
+  {
+   "source": "discovery:english.ratopati.com",
+   "text": "Nepal President Issues Five Ordinances; High-Level Political Mechanism Meets; Deuba Group Elects Shashank Koirala - Today is Tuesday, 22 Mangsir 2083. We have presented the top 10 main events of the day on Rato Pati...",
+   "url": "http://english.ratopati.com/story/90075/10-news-at-10-ordinance-issued-no-consensus-on-elections",
+   "category_hint": "mixed"
+  },
+  {
+   "source": "discovery:nepalitimes.com",
+   "text": "Peak power for Phunjo Lama - The first Nepali female long-line rescuer and fastest woman to climb Mt Everest",
+   "url": "https://nepalitimes.com/peak-power-for-phunjo-lama",
+   "category_hint": "mixed"
+  },
+  {
+   "source": "discovery:setopati.com",
+   "text": "देउवा पक्षको महाधिवेशन– मतदानका लागि १५० भोटिङ मेसिन तयार (तस्बिरहरू) - रामलक्ष्मण इनोभेसन्सको १ सय ५० वटा मेसिन मतदानका लागि प्रयोग गर्ने तयारी छ।",
+   "url": "https://www.setopati.com/social/404323",
+   "category_hint": "mixed"
+  },
+  {
+   "source": "discovery:dcnepal.com",
+   "text": "निर्यात प्रवर्द्धनलाई प्राथमिकता दिने १० राजदूतको प्रतिबद्धता - काठमाडौं। नेपालका १० देशका नवनियुक्त राजदूतहरूले निर्यात प्रवर्द्धनलाई आफ्नो कार्यकालको महत्वपूर्ण एजेण्डा बनाउने प्रतिबद्धता व्यक्त गरेका छन्। निर्यात व्यवसायी",
+   "url": "https://dcnepal.com/2026/12/821427/",
+   "category_hint": "mixed"
+  },
+  {
+   "source": "discovery:onlinekhabar.com",
+   "text": "कांग्रेस देउवा समूहको महाधिवेशनमा आज उम्मेदवारी दर्ताको प्रक्रिया - २३ मंसिर, काठमाडौं । नेपाली कांग्रेसको देउवा समूहको महाधिवेशनबाट सभापतिमा डा. शशांक कोइराला सर्वसम्मत चयन गरेपछि बाँकी पदाधिकारी तथा सदस्य चयनका लागि निर्वाचन प",
+   "url": "https://www.onlinekhabar.com/2026/12/2073297/candidate-registration-process-for-the-congress-deuba-factions-general-convention-today",
+   "category_hint": "mixed"
+  },
+  {
+   "source": "discovery:onlinekhabar.com",
+   "text": "जावेद अख्तरको विगत : तीन दिनसम्म एक गाँस खाना पाएनन् - जावेद अख्तर आफ्ना कविता, गीत र तर्कहरूझैँ दरिला छन् । उनमा जति भावुकताको अंश छ, त्यसको कैयौँ गुणा बढी तार्किक छन् । आफ्ना विगतका दुःख, पीडा र अभावहरूमा घमण्ड गर",
+   "url": "https://www.onlinekhabar.com/2026/12/2073099/javed-akhtars-past-he-didnt-get-a-single-bite-of-food-for-three-days",
+   "category_hint": "entertainment"
+  },
+  {
+   "source": "discovery:ratopati.com",
+   "text": "देउवा कांग्रेसको महाधिवेशन : यस्तो छ निर्वाचन तालिका - काठमाडौँ । नेपाली कांग्रेस देउवा समूहको केन्द्रीय निर्वाचन समितिले १५ औँ महाधिवेशन प्रयोजनका लागि निर्वाचन कार्यक्रम सार्वजनिक गरेको छ। समितिका अनुसार आज बिहान ",
+   "url": "https://www.ratopati.com/story/610498/deuba-congress-general-convention-this-is-the-election-schedule",
+   "category_hint": "mixed"
+  },
+  {
+   "source": "discovery:baahrakhari.com",
+   "text": "पाकिस्तानमा आफ्ना सेनाले आक्रमण गरेको अफगानिस्तानको दाबी",
+   "url": "https://baahrakhari.com/detail/509505",
+   "category_hint": "mixed"
+  },
+  {
+   "source": "discovery:thuloparda.com",
+   "text": "नेपाली कांग्रेसको देउवा समूहको सभापतिमा शशांक कोइराला चयन - काठमाडौं । नेपाली कांग्रेसको देउवा समूहको सभापतिमा प्राडा. शशांक कोइराला चुनिएका छन्। देउवा समूहले गरिरहेको १५ औं महाधिवेशनको मंगलबार सुरु भएको बन्द सत्रमा सभाप",
+   "url": "https://www.thuloparda.com/politics/shashank-koirala-chosen-president-nepali-congress-deuba-faction/",
+   "category_hint": "entertainment"
+  },
+  {
+   "source": "discovery:artistkhabar.com",
+   "text": "‘टनेल २६’ को बुकिङ खुल्यो, क्यूएफएक्सले दियो २७ शो - काठमाण्डौं । अन्तिम समयमा प्रदर्शन स्थगित भएको डिजास्टर फिल्म ‘टनेल २६ : द कर्स बिनिथ द माउन्टेन’ को नयाँ प्रदर्शन मिति नजिकिँदै गर्दा बुकिङ खुला गरिएको छ। नेपा",
+   "url": "https://artistkhabar.com/content/41135/",
+   "category_hint": "entertainment"
+  },
+  {
+   "source": "discovery:cinepati.com",
+   "text": "test",
+   "url": "https://cinepati.com/site/public/read/post/1",
+   "category_hint": "entertainment"
+  },
+  {
+   "source": "discovery:khabarhub.com",
+   "text": "कांग्रेस देउवा समूहको महाधिवेशन : नेतृत्व चयनका लागि आज निर्वाचन हुँदै - काठमाडौँ– नेपाली कांग्रेसका पूर्वसभापति शेरबहादुर देउवा समूहको १५औँ महाधिवेशन काठमाडौँमा जारी छ । महाधिवेशनको तेस्रो दिन आज नयाँ कार्यसमिति चयनका लागि निर्वाचन ",
+   "url": "https://khabarhub.com/2026/09/1056130/",
+   "category_hint": "mixed"
+  },
+  {
+   "source": "discovery:english.khabarhub.com",
+   "text": "Nepal’s tourism sector seeks investment to tap global market potential - KATHMANDU: From the towering peaks of the Himalayas to the religious and cultural heritage of the Terai, Nepal possesses a wide range of attractions capable of ",
+   "url": "https://english.khabarhub.com/2026/09/578524/",
+   "category_hint": "mixed"
+  },
+  {
+   "source": "discovery:himalpress.com",
+   "text": "राजस्व संकलन र पुँजीगत खर्च बढाउन अर्थमन्त्रीको निर्देशन - काठमाडौँ- राजस्व संकलन र पुँजीगत खर्च बढाउन विशेष ध्यान दिन अर्थमन्त्री डा. स्वर्णिम वाग्लेले निर्देशन दिएका छन् । मंगलबार मन्त्रालयमा आयोजित उच्चस्तरीय व्यवस्थ",
+   "url": "https://himalpress.com/2026/12/finance-minister-directs-to-increase-revenue-collection-and-capital-expenditure/",
+   "category_hint": "mixed"
+  },
+  {
+   "source": "discovery:nepalsamaya.com",
+   "text": "रास्वपा प्रवक्ता खरेलले भने-'छिटो र राम्रो काम गर्ने हुटहुटीले सरकारले अध्यादेश ल्याएको हो' [भिडियो]",
+   "url": "https://nepalsamaya.com/detail/148327",
+   "category_hint": "mixed"
+  },
+  {
+   "source": "discovery:annapurnapost.com",
+   "text": "ऊर्जा क्षेत्रमा थपिएको ऊर्जा - नेपाल विद्युत् प्राधिकरणले १० मेगावाटसम्मका आयोजनाको विद्युत् खरिद सम्झौता (पीपीए) को दैलो फेरि उघारेको छ। लामो प्रतीक्षामा रहेका आयोजनाका लागि यो निर्णय राहत त",
+   "url": "http://annapurnapost.com/story/512870",
+   "category_hint": "mixed"
+  },
+  {
+   "source": "discovery:gorkhapatraonline.com",
+   "text": "दुर्गम स्थानमा टेलिकमको सेवा - गोरखापत्र समाचारदाताकाठमाडौँ, मङ्सिर २३ गते । नेपाल टेलिकमले कास्की, दार्चुला र दोलखाका विभिन्न दुर्गम र पर्यटकीय स्थानमा मोबाइल सेवा सञ्चालनमा ल्याएको छ ।कम्पन",
+   "url": "https://gorkhapatraonline.com/news/232003",
+   "category_hint": "mixed"
+  },
+  {
+   "source": "discovery:gorkhapatraonline.com",
+   "text": "जयराम र रेनुकाको आवाजमा ‘नगरकोट जानलाई’ - गोरखापत्र समाचारदाताकाठमाडौं, मङ्सिर २२ गते । गायक जयराम घिमिरेको स्वरमा रहेको नयाँ गीत ‘नगरकोट जानलाई’ सार्वजनिक भएको छ । जयराम घिमिरेको प्रस्तुति रहेको गीतमा ",
+   "url": "https://gorkhapatraonline.com/news/231902",
+   "category_hint": "entertainment"
+  },
+  {
+   "source": "discovery:nepalpress.com",
+   "text": "नरसंहार रोकथामका लागि अन्तरराष्ट्रिय कानुन पालनामा महासचिव गुटेरेसको आग्रह - संयुक्त राष्ट्रसङ्घका महासचिव एन्टोनियो गुटेरेसले नरसंहार मानवताको साझा मूल्यविरुद्धको अपराध र अन्तरराष्ट्रिय कानुनको गम्भीर उल्लङ्घन भएकाले यसको रोकथाम तथा दोष",
+   "url": "https://nepalpress.com/2026/12/09/788572/secretary-general-guterres-urges-adherence-to-international-law-to-prevent-genocide/",
+   "category_hint": "mixed"
+  }
+ ]
+}
