@@ -261,9 +261,9 @@ def test_og_used_when_domain_cleared():
     def fetch(url, max_bytes, **kw):
         fetched.append(url)
         return png_bytes(), "image/png"
-    item = media.process_article(cfg(image_ok_domains=["reuters.com"]), article(), None, True, fetch)
-    assert item["image_source"] == "og" and item["image_credit"] == "Photo: Reuters"
-    assert fetched == ["https://www.reuters.com/img.png"]      # no Commons call when og succeeds
+    item = media.process_article(cfg(), article(), None, True, fetch)
+    assert item["image_source"] == "source_image" and item["image_credit"] == "Photo: Reuters"      # any publisher, no cleared-domain list any more
+    assert fetched == ["https://www.reuters.com/img.png"]      # no Commons call when the source image works
 
 
 def test_og_not_fetched_when_domain_not_cleared():
@@ -273,8 +273,7 @@ def test_og_not_fetched_when_domain_not_cleared():
         fetched.append(url)
         raise OSError("offline")
     item = media.process_article(cfg(), article(), None, True, fetch)
-    assert all("reuters.com/img.png" not in u for u in fetched)
-    assert item["image_source"] == "theme"
+    assert item["image_source"] == "theme"       # source image fetch failed offline -> the fallbacks
 
 
 def _info(lic, artist, nonfree="", restr="", mime="image/jpeg", width=2000, name="F"):
@@ -316,7 +315,9 @@ def test_commons_picks_first_free_file_uses_descriptive_ua_and_credit_in_footer(
         if "api.php" in url:
             return json.dumps({"query": {"pages": pages}}).encode(), "application/json"
         return png_bytes(), "image/png"
-    item = media.process_article(cfg(), article(), None, True, fetch)
+    nosrc = article()
+    nosrc["topic"] = dict(nosrc["topic"], sources=[dict(x, image=None, images=[]) for x in SRC])
+    item = media.process_article(cfg(), nosrc, None, True, fetch)
     assert item["image_source"] == "commons"
     assert item["image_credit"] == ("Representative image: Jane Doe, CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0), "
                                     "via Wikimedia Commons")

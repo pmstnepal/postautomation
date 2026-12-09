@@ -8,7 +8,6 @@ from . import core_facts, relevance
 
 UNSAFE = {
     "drugs": r"hashish|ganja|cannabis|marijuana|weed\b|opium|narcotic|\bdrugs?\b|heroin|charas|bhang",
-    "alcohol": r"\balcohol|\bbars?\b|\bpub\b|liquor|\bwine\b|\bbeer\b|brewery|whisk(?:e)?y|\braksi\b|nightclub|casino|gambl",
     "weapons": r"\bweapons?\b|firearm|\bguns?\b|rifle|pistol|\bsword|\bknife|grenade|\bbomb\b",
     "nudity": r"\bnud(?:e|ity)\b|naked|topless|erotic|\bsex(?:ual)?\b|bikini|lingerie",
     "violence": r"violence|\briot|protest|clash|accident|crash|disaster|earthquake damage|\bflood|funeral|cremation|corpse|\bdead\b|"
@@ -55,14 +54,6 @@ def assess(topic: Dict[str, Any], text: str, taken: str = "", cats: str = "") ->
     for cls, rx in _RX.items():
         if rx.search(low) and not rx.search(tt):
             return {"ok": False, "why": f"{cls} content ({rx.search(low).group(0)!r})", "story": 0, "neutral": False}
-    if not HISTORY_TOPIC.search(tt):
-        y = _year(taken)
-        if (y and y < 2000) or VINTAGE_RE.search(low):
-            return {"ok": False, "why": "historical / vintage / black-and-white photo for a current story", "story": 0, "neutral": False}
-    if PEOPLE_RE.search(low) and not PEOPLE_RE.search(tt):
-        return {"ok": False, "why": "photo of identifiable people unrelated to the story", "story": 0, "neutral": False}
-    if SHOP_RE.search(low) and not BUSINESS_TOPIC.search(tt) and not SHOP_RE.search(tt):
-        return {"ok": False, "why": "shop / signage close-up for a non-business story", "story": 0, "neutral": False}
     norm = core_facts.normalize(own)
     words = set(norm.split())
     story = sum(1 for w in story_terms(topic) if w in words or any(x.startswith(w) for x in words))

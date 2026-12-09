@@ -132,9 +132,8 @@ def chrome(img: Image.Image, category: str, dark: bool = False) -> Tuple[int, in
     w, h = img.size
     m = int(w * 0.055)
     d = ImageDraw.Draw(img)
-    _bw, bh = badge(img, category, (m, m))
-    d.rectangle([0, h - 8, w, h], fill=BRAND)                                                                 # thin brand bar
-    return m, m + bh + int(h * 0.04), w - m, h - 8 - int(h * 0.07)
+    d.rectangle([0, h - 8, w, h], fill=BRAND)                                                                 # thin brand bar (no badge, no logo, no site text)
+    return m, m + int(h * 0.04), w - m, h - 8 - int(h * 0.07)
 
 
 def cover(img: Image.Image, size: Tuple[int, int]) -> Image.Image:
@@ -265,8 +264,7 @@ def compose_square(area: Image.Image, headline: str, credit: str, category: str,
         area = cover(area, (size, ih))
     img.paste(area, (0, 0))
     m = int(size * 0.045)
-    badge(img, category, (m, m))
-    d = ImageDraw.Draw(img)
+    d = ImageDraw.Draw(img)                         # NO category badge, no logo, no site text: nothing implying the image is ours
     bar = 8
     credit = " ".join(str(credit or "").split())
     cf = font("medium", 22)

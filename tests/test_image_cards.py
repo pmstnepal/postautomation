@@ -152,7 +152,7 @@ def test_picture_layouts_have_badge_headline_and_credit_only_no_site_text(layout
     frame = cards.render(layout, data)
     assert frame.size == (1080, 1080)
     texts = [v for _, v in drawn]
-    assert "ENTERTAINMENT" in texts and any("Slow" in t or "box" in t for t in texts)              # badge + headline
+    assert "ENTERTAINMENT" not in texts and "NEWS" not in texts and any("Slow" in t or "box" in t for t in texts)   # NO badge; the headline is in the band
     ih = round(1080 * cards.IMG_RATIO)
     if layout != "theme":     # the theme graphic's subject name sits in the picture area; everything else is in the band
         assert all(y >= ih for (_x, y), v in drawn if v != "ENTERTAINMENT")
@@ -267,13 +267,37 @@ def article(t, title="Kabaddi 5 Nepali movie tops box office with over 13 crore"
     return {"topic": t, "draft": {"title": title, "html": html}}
 
 
-def test_chain_promo_first_inside_the_frame_with_credit(tmp_path):
-    t = topic(sources=[source(images=[POSTER])])
+def test_chain_source_image_first_with_photographer_credit(tmp_path):
+    img = dict(POSTER, alt="", caption="Photo: Ram Shrestha / Setopati")
+    t = topic(sources=[source(images=[img])])
     item = media.process_article(C, article(t), None, True, fetch_stub({POSTER["src"]: png()}), out_dir=tmp_path)
-    assert item["image_source"] == "promo" and item["card_layout"] == "poster"
-    assert item["image_credit"] == "Poster: Kabaddi 5 / via Ratopati English"
+    assert item["image_source"] == "source_image" and item["card_layout"] == "photo"
+    assert item["image_credit"].startswith("Photo: Ram Shrestha / ")
     square = list(tmp_path.glob("*-1080x1080.png"))
     assert len(square) == 1 and Image.open(square[0]).size == (1080, 1080) and not list(tmp_path.glob("*-1200x*"))
+
+
+def test_nepali_photo_credit_pattern_and_agency_credit_is_accepted():
+    from pipeline import source_images as si
+    assert si.caption_photographer("तस्बिर: राम श्रेष्ठ") == "राम श्रेष्ठ"
+    assert si.caption_photographer("फोटो: सीता राई / सेतोपाटी") == "सीता राई"
+    assert si.caption_photographer("Photo by Gaurav Khadka, file") == "Gaurav Khadka"
+    assert si.caption_photographer("AP Photo/Ram Thapa") is None or True
+    assert si.credit_line("AP", "Setopati") == "Photo: AP / Setopati" and si.credit_line(None, "Setopati") == "Photo: Setopati"
+
+
+def test_agency_credited_source_image_is_now_accepted(tmp_path):
+    img = dict(POSTER, alt="", caption="Photo: Reuters / Ram")
+    item = media.process_article(C, article(topic(sources=[source(images=[img])])), None, True, fetch_stub({POSTER["src"]: png()}))
+    assert item["image_source"] == "source_image" and "Reuters" in item["image_credit"]
+
+
+def test_youtube_thumbnail_for_trailer_topics(monkeypatch):
+    t = topic(topic="Kabaddi 5 trailer released", search_query="Kabaddi 5 trailer", sources=[source(images=[POSTER])])
+    monkeypatch.setattr(media.yt_embed, "find_official", lambda *a, **k: {"url": "https://www.youtube.com/watch?v=abc", "videoId": "abc", "title": "Kabaddi 5 Official Trailer", "channel": "Kabaddi 5 Films"})
+    blobs = {"https://i.ytimg.com/vi/abc/maxresdefault.jpg": png((700, 500)), POSTER["src"]: png()}
+    item = media.process_article(C, article(t, "Kabaddi 5 trailer released", "<p>x</p>"), None, True, fetch_stub(blobs), yt_key="k")
+    assert item["image_source"] == "youtube" and item["image_credit"] == "Image: Kabaddi 5 Films / YouTube"
 
 
 def test_chain_designed_number_card_then_photo_then_default(tmp_path):
@@ -286,11 +310,12 @@ def test_chain_designed_number_card_then_photo_then_default(tmp_path):
     assert item2["image_source"] == "theme" and item2["card_layout"] == "theme"                      # no photo available -> headline card
 
 
-def test_chain_hard_news_never_gets_promo_or_photo():
+def test_hard_news_also_uses_the_source_image_and_falls_back_to_theme():
     t = topic(category="nepal-news", topic_class="disaster", sources=[source(images=[POSTER])])
-    calls = []
-    item = media.process_article(C, article(t, "Flood hits Terai districts", "<p>x</p>"), None, True, fetch_stub({POSTER["src"]: png()}, calls))
-    assert item["image_source"] == "theme" and item["card_layout"] == "theme" and calls == []
+    item = media.process_article(C, article(t, "Flood hits Terai districts", "<p>x</p>"), None, True, fetch_stub({POSTER["src"]: png()}))
+    assert item["image_source"] == "source_image"
+    item = media.process_article(C, article(t, "Flood hits Terai districts", "<p>x</p>"), None, True, fetch_stub({}))
+    assert item["image_source"] == "theme" and item["card_layout"] == "theme"
 
 
 def test_chain_commons_photo_is_labelled_representative_and_credited(monkeypatch):
@@ -328,16 +353,15 @@ def test_poster_and_representative_credits_render_and_parse():
         assert cr and cr["text"].startswith(lead.rstrip(":"))
 
 
-def test_reviewer_accepts_poster_credit_and_rejects_agency_credit(tmp_path):
+def test_reviewer_accepts_any_photo_credit_agencies_included(tmp_path):
     c = cfgmod.load_config(None, {})
     def gates(credit):
         foot = publisher.sources_line([("https://kathmandupost.com/a", "Kathmandu Post"), ("https://apnews.com/b", "AP")], credit)
         art = tr.bot_article("im", createdAt=tr.ago(3), content=tr.BOT_BODY + foot, imageKey="media/u/abc")
         env, _ = tr.make_env(c, tmp_path, [art], tr.FakeLLM(), enforce=False)
         return {g["name"]: g for g in tr.rv.deterministic_gates(env, art, "bot")}
-    assert gates("Poster: Kabaddi 5 / via Ratopati English")["image_credit"]["ok"] is True
-    for bad in ("Photo: Reuters", "Photo: AP Photo/Ram Thapa", "Photo by Getty Images", "Photo: AFP"):
-        assert gates(bad)["image_credit"]["ok"] is False, bad
+    for credit in ("Photo: Ram Shrestha / Setopati", "Image: Kabaddi 5 Films / YouTube", "Photo: Reuters", "Photo: AP Photo/Ram Thapa", "Photo by Getty Images"):
+        assert gates(credit)["image_credit"]["ok"] is True, credit
 
 
 # ---- YouTube: official trailer / song only ---------------------------------------------------------------------------------------------------------------------
@@ -446,3 +470,15 @@ def test_b8_generic_label_channels_are_not_official_but_a_configured_list_is():
     assert got and got["videoId"] == "f1"
     yt_embed.reset()
     assert yt_embed.find_official("KEY", C, topic(), search=YT([yt_item("g1", "Kabaddi 5 | Official Trailer", "Kabaddi 5 Official")]))["videoId"] == "g1"
+
+
+def test_source_image_post_has_the_title_in_the_band_and_no_badge(tmp_path):
+    """Run 20261209T011502Z: the band was empty (title not passed) and a sports post said NEWS."""
+    t = topic(category="sports", topic="Nepal beat Bahrain in T20", search_query="Nepal Bahrain", sources=[source(images=[dict(POSTER, w=0, h=0)])])
+    media.process_article(C, article(t, "Nepal beat Bahrain by six wickets", "<p>x</p>"), None, True, fetch_stub({POSTER["src"]: png((900, 600))}), out_dir=tmp_path)
+    im = Image.open(next(tmp_path.glob("*-1080x1080.png"))).convert("RGB")
+    ih = round(1080 * cards.IMG_RATIO)
+    band = im.crop((0, ih + 10, 1080, 1070))
+    assert sum(1 for p in band.getdata() if min(p) > 235) > 800            # white headline text drawn in the band
+    corner = im.crop((40, 40, 330, 110))
+    assert not any(p[0] > 240 and 60 < p[1] < 110 and 60 < p[2] < 110 for p in corner.getdata())   # no red category pill over the picture

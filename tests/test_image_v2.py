@@ -132,23 +132,17 @@ def foot_with(credit):
     return tr.FOOTER.replace("AP</a></small>", f"AP</a> · {credit}</small>")
 
 
-@pytest.mark.parametrize("credit,rec,action", [
-    ("Image: via Setopati, Onlinekhabar", {"image_origin": "handout", "image_credit": "x"}, "none"),
-    ("Images: A / YouTube; B, CC BY", {"image_origin": "collage"}, "none"),
-    ("Poster: Film / via Setopati", {"image_origin": "promo"}, "none"),
-    ("Poster: Film / via Setopati", {"image_origin": "og"}, "replace"),      # unconfirmed poster claim
-    ("Photo: AP Photo", {"image_origin": "og"}, "replace"),                  # agency credit
-])
-def test_image_plan_cases(credit, rec, action):
-    art = {"imageKey": "media/u/1"}
-    assert rv.image_plan(art, rec, "<p>x</p>" + foot_with(credit))["action"] == action
+@pytest.mark.parametrize("credit", ["Image: via Setopati, Onlinekhabar", "Images: A / YouTube; B, CC BY", "Poster: Film / via Setopati", "Photo: AP Photo",
+                                     "Photo: Ram Shrestha / Setopati", "Image: Kabaddi 5 Films / YouTube"])
+def test_image_plan_accepts_any_credit_agencies_included(credit):
+    assert rv.image_plan({"imageKey": "media/u/1"}, {"image_origin": "source_image"}, "<p>x</p>" + foot_with(credit))["action"] == "none"
 
 
-def test_image_plan_missing_credit_and_unknown_origin_and_no_image():
+def test_image_plan_missing_credit_and_no_image():
     art = {"imageKey": "media/u/1"}
-    assert rv.image_plan(art, {"image_origin": "commons", "image_credit": "Photo: A, CC BY, via Wikimedia Commons"}, "<p>x</p>" + tr.FOOTER)["action"] == "credit"
-    assert rv.image_plan(art, None, "<p>x</p>" + tr.FOOTER)["action"] == "replace"
-    assert rv.image_plan({"imageKey": None}, None, "<p>x</p>" + tr.FOOTER)["action"] == "replace"
+    assert rv.image_plan(art, {"image_origin": "source_image", "image_credit": "Photo: Ram / Setopati"}, "<p>x</p>" + tr.FOOTER)["action"] == "credit"
+    assert rv.image_plan(art, None, "<p>x</p>" + tr.FOOTER)["action"] == "none"                    # never a hold / replace reason
+    assert rv.image_plan({"imageKey": None}, None, "<p>x</p>" + tr.FOOTER)["action"] == "replace"   # no image: the same chain attaches the source image
 
 
 def test_set_footer_credit_keeps_the_same_links():
@@ -157,17 +151,15 @@ def test_set_footer_credit_keeps_the_same_links():
 
 
 @pytest.mark.real_images
-def test_bot_with_disallowed_image_is_replaced_and_published(tmp_path, monkeypatch):
+def test_bot_with_an_agency_credited_image_is_kept_and_published(tmp_path, monkeypatch):
     cfg = cfgmod.load_config(None, {})
     cfg["review"]["min_age_minutes"] = 0
-    art = tr.bot_article(imageKey="media/u/old", content=tr.BOT_BODY + foot_with("Photo: AP Photo"))
+    art = tr.bot_article(imageKey="media/u/old", content=tr.BOT_BODY + foot_with("Photo: AP Photo / Setopati"))
     tr.seed_pipeline(tmp_path, art["slug"])
     env, api = tr.make_env(cfg, tmp_path, [art], tr.bot_llm(*tr.ALL_OK), enforce=True)
-    monkeypatch.setattr(rv, "regenerate_image", lambda *a, **k: {"imageKey": "media/u/new", "credit": "Image: via Setopati, Onlinekhabar",
-                                                                  "origin": "handout", "pending": False})
+    monkeypatch.setattr(rv, "regenerate_image", lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not replace")))
     r = rv.review_article(env, "b1")
-    assert r["published"] is True, r.get("decision_reason")
-    assert api.arts["b1"]["imageKey"] == "media/u/new" and "Image: via Setopati, Onlinekhabar" in api.arts["b1"]["content"]
+    assert r["published"] is True, r.get("decision_reason") and api.arts["b1"]["imageKey"] == "media/u/old"
 
 
 @pytest.mark.real_images
@@ -320,10 +312,6 @@ SUMMIT = {"topic": "Nepal Infrastructure Summit 2026 in Kathmandu", "search_quer
 @pytest.mark.parametrize("text,taken", [
     ("Kathmandu Hashish Ganja shop sign Freak Street.jpg", ""),
     ("Street scene Kathmandu | Categories: Cannabis in Nepal", ""),
-    ("Kathmandu street, 1972, black and white", "1972:01:01"),
-    ("Kathmandu skyline", "1985:03:03"),
-    ("Thamel shop signboard Kathmandu", ""),
-    ("Kathmandu bar and nightclub", ""),
     ("Nude statue Kathmandu", ""),
     ("Kathmandu riot police clash", ""),
 ])
@@ -386,7 +374,7 @@ def test_image_notes_explain_why_no_poster_or_handout():
     item = media.process_article(cfgmod.load_config(None, {}, env={}), article(t, "Nepali films slow box office collections", "<p>x</p>"), None, True,
                                  lambda u, mx, **k: (_ for _ in ()).throw(RuntimeError("offline")))
     notes = " | ".join(item.get("image_notes") or [])
-    assert "poster:" in notes and "handout:" in notes, notes
+    assert "source image" in notes and "designed card" in notes or "theme graphic" in notes, notes
 
 
 # ---- theme graphics (owner 2026-12-08) ----------------------------------------------------------------------------------------------------

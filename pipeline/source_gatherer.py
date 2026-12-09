@@ -477,7 +477,7 @@ def extract_source(url: str, html: str, token_cap: int) -> Optional[Dict[str, An
         return None
     meta = trafilatura.extract_metadata(html)
     soup = BeautifulSoup(html, "lxml")
-    og = soup.find("meta", property="og:image")
+    og = soup.find("meta", property="og:image") or soup.find("meta", attrs={"name": "twitter:image"}) or soup.find("meta", property="twitter:image")
     image = urljoin(url, og["content"]) if og and og.get("content") else None
     images = extract_images(url, html, soup)
     return {

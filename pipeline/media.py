@@ -22,7 +22,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from . import cards, promo, source_policy, yt_embed
 from .common import external_id, registrable_domain
-from . import codex_images, handout, imgguard, photo_fit
+from . import codex_images, imgguard, photo_fit, source_images
 from .source_gatherer import fetch_bytes, fetch_html
 
 log = logging.getLogger(__name__)
@@ -554,39 +554,25 @@ def process_article(cfg: Dict[str, Any], article: Dict[str, Any], api=None, dry_
         hard = source_policy.is_hard(cfg, topic)   # hard news: a designed card only (no promo, no photos of people/events)
         base = {"headline": str(draft.get("title") or topic["topic"]), "category": topic.get("category", "")}
         origin, cand, img, layout, data_ = "card", {"credit": None, "page_url": None}, None, "default", dict(base)
-        # 1. official promo/poster of the story's own subject, inside our frame (never altered)
-        try:
-            pr = promo.find(cfg, topic, fetch, MAX_FETCH_BYTES, hard, fetch_page or fetch_html, result.setdefault("image_notes", []))
-        except Exception as e:
-            log.warning("promo search skipped for %r: %s", topic["topic"], e)
-            pr = None
-        if pr:
-            layout, data_ = "poster", dict(base, poster=pr["image"], credit=pr["credit"])
-            origin, cand = "promo", {"credit": pr["credit"], "page_url": pr["page_url"]}
-        # 1a. shared handout: the same image on >= 2 independent outlets, no agency / photographer credit (not hard news)
-        if layout == "default" and not hard:
+        # 1. trailer / song / release topics: the OFFICIAL YouTube thumbnail of the official-channel video (maxresdefault, then hqdefault)
+        if yt and not hard and source_images.is_release_topic(topic):
+            for variant in ("maxresdefault", "hqdefault"):
+                info = {"image_url": f"https://i.ytimg.com/vi/{yt['videoId']}/{variant}.jpg", "ua": None, "origin": "youtube"}
+                im = _load(fetch, info)
+                if im is not None:
+                    layout, data_ = "photo", {"photo": im, "credit": f"Image: {yt.get('channel') or 'official channel'} / YouTube"}
+                    origin, cand = "youtube", {"credit": data_["credit"], "page_url": yt.get("url")}
+                    break
+        # 2. every other post: the SOURCE article's main image (og / twitter / first large in-article image), any publisher; re-hosted, credited
+        if layout == "default":
             try:
-                ho = handout.find(cfg, topic, fetch, MAX_FETCH_BYTES, hard, promo.discovery_pages(topic, fetch_page or fetch_html), fetch_page or fetch_html,
-                                 result.setdefault("image_notes", []))
+                si = source_images.find(cfg, topic, fetch, MAX_FETCH_BYTES, result.setdefault("image_notes", []))
             except Exception as e:
-                log.warning("handout search skipped for %r: %s", topic["topic"], e)
-                ho = None
-            if ho:
-                layout, data_ = "poster", dict(base, poster=ho["image"], credit=ho["credit"])
-                origin, cand = "handout", {"credit": ho["credit"], "page_url": ho["page_url"]}
-        # 1b. a publisher photo the owner cleared (image_ok_domains)
-        if layout == "default" and not hard:
-            try:
-                oc = og_candidate(cfg, topic)
-                if oc:
-                    odata, _ct = fetch(oc["image_url"], MAX_FETCH_BYTES)
-                    photo = load_image(odata)
-                    if not imgguard.low_information(photo):
-                        layout, data_ = "photo", {"photo": photo, "credit": oc["credit"]}
-                        origin, cand = "og", oc
-            except Exception as e:
-                log.warning("og image skipped for %r: %s", topic["topic"], e)
-                result.setdefault("image_errors", []).append(f"og: {e}")
+                log.warning("source image skipped for %r: %s", topic["topic"], e)
+                si = None
+            if si:
+                layout, data_ = "photo", {"photo": si["image"], "credit": si["credit"]}
+                origin, cand = "source_image", {"credit": si["credit"], "page_url": si["page_url"]}
         # 1c. CODEX ILLUSTRATION (B, publishable): entertainment / sports / soft news only, never hard news; any failure -> next step
         cx_prompts: Dict[str, str] = {}
         cx_info: Dict[str, Any] = {"status": "skipped", "reason": "", "seconds": 0.0, "paths": {}}
@@ -649,6 +635,7 @@ def process_article(cfg: Dict[str, Any], article: Dict[str, Any], api=None, dry_
                     log.warning("theme graphic failed for %r: %s", topic["topic"], e)
                     layout, data_ = "default", dict(base)
         if img is None:   # designed card (layouts above, or the default headline card): render both variants
+            data_ = dict(base, **data_)            # headline + credit always reach the layout (the band was empty when a branch forgot them)
             variants = cards.render_variants(layout, data_)
             img = variants["square"]
             result["card_layout"] = layout

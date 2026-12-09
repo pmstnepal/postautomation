@@ -11,7 +11,7 @@ Every run executes these seven stages, in this order. None can be skipped by con
 3. **freshness** - NEW / DUPLICATE / FOLLOW_UP per topic -> `freshness.json`
 4. **write** - draft articles; refuses topics without a NEW/FOLLOW_UP verdict; runs the publisher's deterministic SEO check on each draft and makes ONE retry call with the failing rule(s) if it fails (`seo_retry: none|fixed|failed` in `write.json` and counts in `summary.json`; a still-failing draft is kept and the publish gate refuses it) -> `write.json`
 5. **verify** - **core facts check** (`pipeline/core_facts.py`, owner rule 2026-12-07; one implementation for writer, verifier, publish gate and reviewer): every name, place (gazetteer `config/places.yaml`), number, quote, date and time in the title, excerpt, body, SEO fields and image captions must match the sources (or, for original stories, the owner's notes + brief links): numbers exactly (1,000 = 1000 = one thousand), quotes verbatim, times equal a source time or the code's zoneinfo conversion (NPT <-> ET/PT/CT/UTC, DST-aware, e.g. `7:00 pm NPT (8:15 am ET)`), a place absent from the sources is refused, a spelling variant of a name/place is repaired to the source spelling by the verifier (recorded in `fact_findings`, also in `summary.json`). The writer gets a code-built FACTS TABLE and never converts dates or times itself; fact-check claims and score quality; deterministic Bikram Sambat date check (`pipeline/nepali_dates.py`: every date in title/excerpt/body/SEO fields must be in or derivable from the cited sources, every BS<->AD pair must match the converter exactly, no BS-range year used as AD; findings in `date_findings`/`date_problems`, any problem fails verification) -> `verify.json`
-6. **media** - licensed image or title card -> `media.json`
+6. **media** - source article image (or YouTube thumbnail, Codex illustration, theme graphic) -> `media.json`
 7. **publish** - gated POST as `pending` -> `publish.json`
 
 `--stage N` (1-7) redoes only stage N and requires valid files for stages 1..N-1, otherwise exit 1 with a message.
@@ -169,43 +169,18 @@ The owner creates `anthropic.env` and `youtube.env` themselves, one line each, p
 
 Env vars `ANTHROPIC_API_KEY` / `YOUTUBE_API_KEY` still override the files for development.
 
-### Post images and YouTube (owner request 2026-12-08)
+### Post images (owner plan 2026-12-08 night - the licensing policy was removed; the owner accepts the copyright risk)
 
-Published image = 1080x1080 square (owner 2026-12-08): full-height picture area (72%), category badge, dark headline band (<= 3 lines), small credit line, thin red bar; posters
-contain-fit on a blurred copy, never cropped; only the square is uploaded. Codex step (`codex_images.py`, local Codex CLI with the ChatGPT login, no API key):
-after the owner-cleared og step an AI theme ILLUSTRATION (B, credit "Illustration (AI-generated)", soft news / entertainment / sports only) may be published; an
-A-creative image is saved for the owner's review only (never uploaded). Files in `image_review_dir` (`D:\PMST-image-review\<date>\<slug>\`); config `codex_images`,
-`codex_images_in_dry_run`, `codex_timeout_s`, `codex_max_posts_per_run`, `image_chain`; every failure falls back to the next step and is recorded in `summary.images[*].codex`.
-Image chain v2 (`media.py`, owner 2026-12-08) uses the first eligible poster, shared handout, owner-cleared publisher photo,
-or licensed collage or single photo. Posters require a portrait aspect and a poster keyword. Shared handouts require
-matching copies from at least two independent outlets (perceptual hash, up to six extra fetches via `handout_images`).
-Collages can use two to four official YouTube thumbnails, Commons or Openverse CC0/BY/BY-SA photos, or public-domain flags.
-Event or cast photos cannot qualify as posters, and agency or
-named-photographer credits disqualify posters and handouts.
-
-Photo layouts keep the full image or collage grid visible at widths of 1200 and 1080 pixels. They add a 38 px dark
-strip below the image with a small source credit. Headlines, badges and logos are omitted. The sharp image in a tall
-frame is centred over a blurred, darkened copy when its scaled height exceeds 1.25 times the output width. The illustration
-layout uses the same rendering as a single photo.
-
-Designed number, quote and scoreline cards use verified facts. The code-drawn theme graphic keeps its verified subject
-name, gradient, dhaka-style pattern and Lucide icons (ISC, `assets/icons/`) and ends with an empty strip. The fallback
-headline card is used if the theme graphic is unavailable.
-
-Hard news: designed card or a CC photo of a place only. Reviewer (bot posts): an image problem is never a hold reason - a missing/malformed credit is
-added from the media record; a disallowed or missing image is replaced through the same chain and published (`review.repair_images`); users' posts are only flagged.
+Chain (`media.py`): (1) trailer / song / release topics: the official YouTube thumbnail, credit `Image: <channel> / YouTube`; (2) every other post: the SOURCE article's
+main image (`source_images.py`: og / twitter image or the first large in-article image, primary source first, any publisher incl. agencies), fetched through the
+SSRF-guarded download, re-hosted by the normal upload (never hotlinked, never `featuredImage`), technical guards only (decodable, >= 600 px, not blank / logo / placeholder),
+credit `Photo: <photographer> / <publisher>` (caption, IPTC / EXIF, English + Nepali patterns) else `Photo: <publisher>`; (3) only when none exists: Codex illustration
+(`codex_images.py`, local Codex CLI, soft news, credit "Illustration (AI-generated)"; the A-creative image is saved to `image_review_dir` for review only) -> Commons photo
+(drugs / nudity / violence filter only) -> code-drawn theme graphic (`theme.py`, Lucide icons in `assets/icons`) -> plain card.
+Published image = 1080x1080 square: picture on top (full height, sides trimmed, tall images on a blurred fill), no badge / logo / site text, dark band with the post
+title (<= 3 lines) and the small credit line. The footer keeps the credit. The reviewer never holds a bot post for an image (any `Photo: ... / ...` credit is accepted; no image
+-> the same chain attaches one). Config: `codex_images`, `codex_images_in_dry_run`, `codex_timeout_s`, `codex_max_posts_per_run`, `image_review_dir`, `image_chain`.
 Details: `/news-image` skill.
-
-### Images (`image_policy: licensed_or_card`)
-
-Order: (a) the source's og:image only if its domain is listed in `image_ok_domains` (default none), credit
-`Photo: <Publisher>`; (b) Wikimedia Commons search (PD, CC0, CC BY, CC BY-SA only), credit
-`Photo: <Author>, <License>, via Wikimedia Commons` with the file page link; (c) a branded 1200x630 title card
-(no credit). Full credits are also recorded in the compact sources line (`Sources: <a>Publisher</a> · ... · Photo: ...`; no per-post AI line: transparency is the site Editorial Policy page). No AI images, no hotlinking, `featuredImage` is never
-sent. The file is uploaded via `POST /media/upload` + presigned PUT; the article gets `imageKey = media/u/<uuid>`
-(same mapping as the Angular `rawKeyToMediaKey`) only after `<media_cdn>/media/u/<uuid>/thumb.webp` is live (polled
-every 5 s for up to 90 s). If not, the article is posted without an image and recorded as `image_pending` in
-`runs/<id>/summary.json` (which also lists target, posted ids/slugs/status, image source per article, cost).
 
 ### Scheduling on Windows (Task Scheduler)
 

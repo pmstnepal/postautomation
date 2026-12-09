@@ -492,19 +492,7 @@ def deterministic_gates(env: ReviewEnv, art: Dict[str, Any], kind: str) -> List[
                           f"{len(foot['sources'])} source link(s)" if foot["present"] else "pmst-sources footer missing"))
         gates.append(gate("footer_format", not foot["legacy"], "current compact sources line" if not foot["legacy"] else
                           "old-style footer (list + AI line): rewritten to the compact line", fixable=True))
-        if art.get("imageKey"):
-            from .promo import agency_only
-            ag = agency_only(foot["image_credit"])
-            if ag:   # press-agency / named-photographer credits are never acceptable: the image is REPLACED (never a hold reason)
-                gates.append(gate("image_credit", False, f"agency/photographer credit {ag!r}: {foot['image_credit'][:100]}",
-                                  fixable=bool(rv.get("repair_images", True))))
-            elif foot["image_credit"]:
-                gates.append(gate("image_credit", True, foot["image_credit"][:120]))
-            else:   # branded title cards legitimately carry no credit; an uncredited photo cannot be told apart here
-                gates.append(gate("image_credit", True, "imageKey set, no credit line: accepted only as a branded title "
-                                  "card (check the image)", warn=True))
-        else:
-            gates.append(gate("image_credit", True, "no image"))
+        gates.append(gate("image_credit", True, (foot["image_credit"] or "image")[:120] if art.get("imageKey") else "no image"))   # bot posts: never a reason to hold
     else:
         ext = external_images(art, env)
         bad = uncredited_images(art, env, ext)
@@ -1274,32 +1262,23 @@ def plan_sentence_removal(env: ReviewEnv, art: Dict[str, Any], model: Dict[str, 
 
 
 # ---- images of BOT posts: never a hold reason - credit normalised, or the image replaced through the same chain ---------------------------------
-ALLOWED_IMAGE_ORIGINS = {"codex_illustration", "theme", "handout", "promo", "collage", "youtube", "commons", "openverse", "card", "og", "brief", "flag"}
-CREDIT_OK_RE = re.compile(r"^(?:photo|poster|image|images|representative image|illustration)\b", re.I)
+CREDIT_OK_RE = re.compile(r"^(?:photo|poster|image|images|representative image|illustration)", re.I)
 
 
 def image_plan(art: Dict[str, Any], rec: Optional[Dict[str, Any]], content: str) -> Dict[str, Any]:
-    """{'action': 'none'|'credit'|'replace', 'reason', 'credit'} for a bot post, from the footer credit, the imageKey and the pipeline's media record."""
-    from .promo import agency_only
+    """{'action': 'none'|'credit'|'replace', 'reason', 'credit'} for a bot post. An image problem is never a hold reason (owner 2026-12-08 night): any
+    'Photo: ... / ...' or 'Image: ... / YouTube' credit is accepted; no image -> the SAME chain attaches the source image (or a fallback); a missing credit is
+    added from the pipeline's media record."""
     foot = parse_footer(content or "")
     credit = (foot.get("image_credit") or "").strip()
-    origin, rec_credit = (rec or {}).get("image_origin"), (rec or {}).get("image_credit")
+    rec_credit = (rec or {}).get("image_credit")
     if not art.get("imageKey"):
-        return {"action": "replace", "reason": "no image: a designed card is made"}
-    ag = agency_only(credit)
-    if ag:
-        return {"action": "replace", "reason": f"agency/press credit {ag!r}: the image is replaced by an allowed one"}
+        return {"action": "replace", "reason": "no image: the source image is attached through the same chain"}
     if credit and CREDIT_OK_RE.match(credit):
-        if credit.lower().startswith("poster") and origin != "promo":
-            return {"action": "replace", "reason": "a 'Poster' credit the pipeline's media record does not confirm"}
-        if credit.lower().startswith("illustration") and origin != "codex_illustration":
-            return {"action": "replace", "reason": "an 'Illustration (AI-generated)' credit the pipeline's media record does not confirm"}
         return {"action": "none", "reason": "credited"}
-    if origin in ALLOWED_IMAGE_ORIGINS and rec_credit:
+    if rec_credit:
         return {"action": "credit", "credit": rec_credit, "reason": "credit line added from the pipeline's media record"}
-    if origin in ALLOWED_IMAGE_ORIGINS and not credit and not rec_credit:
-        return {"action": "none", "reason": "designed card / uncredited by design"}
-    return {"action": "replace", "reason": "unknown image origin and no media record: replaced by an allowed image"}
+    return {"action": "none", "reason": "no credit on record; the image is left as published"}
 
 
 def set_footer_credit(content: str, credit: Optional[str], names: Optional[Dict[str, str]] = None) -> Optional[str]:

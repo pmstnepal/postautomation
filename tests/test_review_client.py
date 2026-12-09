@@ -63,7 +63,7 @@ def test_errors_are_distinct(status, text, exc):
 def test_poster_does_not_call_review_methods():
     root = Path(__file__).resolve().parent.parent
     for f in list(root.glob("pipeline/*.py")) + [root / "main.py"]:
-        if f.name == "review.py":   # the reviewer is the one module that is supposed to use them
+        if f.name in ("review.py", "reimage.py"):   # the reviewer is the one module that is supposed to use them
             continue
         t = f.read_text(encoding="utf-8")
         assert "update_status(" not in t and "get_article_by_id(" not in t, f
