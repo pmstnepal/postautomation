@@ -152,6 +152,12 @@ _DIGIT_NUM = re.compile(
     r"(?<![\w.,])(?:[$₹€£]|Rs\.?\s?|NPR\s?|USD\s?)?(?P<n>\d{1,3}(?:,\d{2,3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
     r"(?:\s?(?P<m>million|billion|thousand|lakhs?|crores?|k|हजार|लाख|करोड|अर्ब)(?![A-Za-z]))?(?P<pct>\s?%)?", re.I)
 _YEAR = range(1900, 2101)
+_ORDINALS = dict(zip(
+    ("first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"),
+    ("1st", "2nd", "3rd", "4th", "5th", "6th", "7th", "8th", "9th", "10th"),
+))
+_ORDINAL_NUM = re.compile(r"\b(?:" + "|".join(_ORDINALS.values()) + r")\b", re.I)
+_ORDINAL_WORD = re.compile(r"\b(?:" + "|".join(_ORDINALS) + r")\b", re.I)
 
 
 def _num_token(v: Decimal) -> str:
@@ -175,10 +181,16 @@ def _words_to_value(words: str) -> Optional[Decimal]:
 
 
 def extract_numbers(text: str) -> List[Dict[str, str]]:
-    """[{raw, value}]. 1,000 == 1000 == one thousand; 66 == sixty-six; 5 million == 5,000,000; % is ignored for matching."""
+    """Return raw numbers and canonical values for deterministic fact checks."""
     t = str(text or "").translate(_DEV_DIGITS)
     out, used = [], []
+    for m in _ORDINAL_NUM.finditer(t):
+        raw = m.group(0)
+        out.append({"raw": raw, "value": raw.lower()})
+        used.append(m.span())
     for m in _DIGIT_NUM.finditer(t):
+        if any(a <= m.start() < b for a, b in used):
+            continue
         try:
             v = Decimal(m.group("n").replace(",", ""))
         except InvalidOperation:
@@ -190,8 +202,8 @@ def extract_numbers(text: str) -> List[Dict[str, str]]:
             continue
         if v < 10 and not m.group("pct") and raw[0].isdigit():
             near = t[max(0, m.start() - 3):m.end() + 3]
-            if not re.search(r"\d\s?[-–]\s?\d", near):    # lone digits are noise; scores like 3-1 are kept
-                continue
+            if not re.search(r"\d\s?[-–]\s?\d", near):
+                continue  # lone digits are noise; scores like 3-1 are kept
         out.append({"raw": raw, "value": _num_token(v)})
         used.append((m.start(), m.end()))
     for m in _WORD_NUM.finditer(t):
@@ -201,6 +213,15 @@ def extract_numbers(text: str) -> List[Dict[str, str]]:
         if v is not None and v > 10:
             out.append({"raw": m.group(0).strip(), "value": _num_token(v)})
     return out
+
+
+def number_word_values(text: str) -> set[str]:
+    """Return word equivalents for matching a number already found in another text."""
+    values = {_ORDINALS[m.group(0).lower()] for m in _ORDINAL_WORD.finditer(text)}
+    for m in _WORD_NUM.finditer(text):
+        if (value := _words_to_value(m.group(0))) is not None:
+            values.add(_num_token(value))
+    return values
 
 
 # ---- times -----------------------------------------------------------------------------------------------------
@@ -409,6 +430,7 @@ class Corpus:
         self.texts = [str(t or "") for t in texts]
         self.pub_dates = sorted(set(pub_dates or []))                 # SOURCE publication dates (relative dates resolve against these)
         self.article_date = article_date or default_article_date(self.pub_dates)
+        self.sourced_weekdays = frozenset()
         self._conflicts = None
         self.norm = normalize(" ".join(self.texts + [exempt]))
         facts = [extract_facts(t) for t in self.texts]
@@ -423,6 +445,7 @@ class Corpus:
                     self.place_spellings[c].append(d)
         self.places = set(self.place_spellings)
         self.numbers = {n["value"] for f in facts for n in f["numbers"]}
+        self.number_word_values = set().union(*(number_word_values(t) for t in self.texts))
         self.number_raws = [n["raw"] for f in facts for n in f["numbers"]]
         self.quotes = [q for f in facts for q in f["quotes"]]
         self.times = [t for f in facts for t in f["times"]]
@@ -438,6 +461,9 @@ def corpus_for_sources(sources: List[Dict[str, Any]], extra: Iterable[str] = (),
     pubs = [d for d in (date_checks.parse_date(s.get("date")) for s in sources) if d]
     c = Corpus(texts + list(extra), exempt, pubs, article_date)
     c.source_texts = [str(s.get("text", "")) for s in sources]
+    c.dated_source_texts = [(text, pub) for text, source in zip(c.source_texts, sources)
+                            if (pub := date_checks.parse_date(source.get("date")))]
+    c.sourced_weekdays = date_checks.sourced_weekdays(sources)
     return c
 
 
@@ -592,7 +618,7 @@ def check_fields(fields: Dict[str, Any], c: Corpus, include_dates: bool = True) 
                 exp = c.place_spellings[canon][0]
                 add("place", "variant", where, alias, exp, f"place {alias!r} in {where} is spelled {exp!r} in the sources")
         for n in f["numbers"]:
-            if n["value"] not in c.numbers:
+            if n["value"] not in c.numbers and n["value"] not in c.number_word_values:
                 add("number", "refuse", where, n["raw"], None, f"number {n['raw']!r} in {where} is not in the sources")
         for t in f["times"]:
             ok, exp = _time_ok(t, c)
@@ -614,7 +640,7 @@ def check_fields(fields: Dict[str, Any], c: Corpus, include_dates: bool = True) 
                 add(f["kind"], f["severity"], where, f["found"], f.get("expected"), f["message"])
                 findings[-1].update({k: v for k, v in f.items() if k in ("resolved", "repairable", "sentence")})
     if include_dates:
-        res = nepali_dates.check_draft(texts, c.texts)
+        res = nepali_dates.check_draft(texts, c.texts, c.sourced_weekdays)
         for p in res["problems"]:
             add("date", "refuse", p.get("where", "text"), str(p.get("found")), p.get("expected"),
                 nepali_dates.describe_problem(p))
@@ -793,7 +819,8 @@ DATE_KINDS = ("weekday", "relative_date", "date_plausibility", "date_conflict", 
 def date_checks_notes(c: "Corpus") -> Dict[str, Any]:
     from . import date_checks
     ref = max(c.pub_dates) if c.pub_dates else c.article_date
-    notes = date_checks.source_date_notes(getattr(c, "source_texts", c.texts), c.pub_dates, ref)
+    notes = date_checks.source_date_notes(getattr(c, "source_texts", c.texts), c.pub_dates, ref,
+                                         getattr(c, "dated_source_texts", None))
     issues = []   # a source's own weekday/date disagreements (e.g. "Sunday, December 5" when Dec 5 is a Saturday)
     for t in getattr(c, "source_texts", c.texts):
         for p in weekday_pairs(str(t), ref):

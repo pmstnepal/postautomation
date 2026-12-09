@@ -560,11 +560,12 @@ def external_images(art: Dict[str, Any], env: ReviewEnv) -> List[str]:
 DATE_PUT_FIELDS = ("title", "excerpt", "content", "seoTitle", "seoDescription")
 
 
-def dates_gate(art: Dict[str, Any], kind: str, src_texts: List[str]) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+def dates_gate(art: Dict[str, Any], kind: str, src_texts: List[str],
+               source_days=frozenset()) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
     """BS/AD check (pipeline/nepali_dates.py). Bot: all rules vs the cited sources; a pure BS<->AD pair mismatch is
     FIXABLE (replace only the wrong AD value). Human: only pair mismatches, BS-year-as-AD and impossible dates, and
     never fixable (the body is never edited) -> hold with the exact text."""
-    res = nepali_dates.check_draft(nepali_dates.payload_fields(art), src_texts if kind == "bot" else [])
+    res = nepali_dates.check_draft(nepali_dates.payload_fields(art), src_texts if kind == "bot" else [], source_days)
     probs = res["problems"]
     if kind == "human":
         probs = [p for p in probs if p["kind"] in ("mismatch", "bs_as_ad", "invalid")]
@@ -1791,8 +1792,11 @@ def _evaluate(env: ReviewEnv, art: Dict[str, Any], kind: str, rep: Dict[str, Any
             else:
                 srcs = load_footer_sources(env, parse_footer(art.get("content") or ""), art.get("category"))
                 gates.append(sources_gate(env, srcs, art, any(not g["ok"] and g["name"] in SENSITIVE_GATES for g in gates) or None))
-            rep["_src_texts"] = nepali_dates.source_texts([x for x in srcs if x.get("loaded")])
-            dg, date_probs = dates_gate(art, kind, rep["_src_texts"])
+            from . import date_checks
+            loaded = [x for x in srcs if x.get("loaded")]
+            rep["_src_texts"] = nepali_dates.source_texts(loaded)
+            rep["_source_days"] = date_checks.sourced_weekdays(loaded)
+            dg, date_probs = dates_gate(art, kind, rep["_src_texts"], rep["_source_days"])
             gates.append(dg)
             if not hard():
                 model = bot_model_check(env, art, srcs, "original_claims" if orig_rec else "bot_claims", rep.get("_rec"))
@@ -2117,7 +2121,8 @@ def _act(env: ReviewEnv, art: Dict[str, Any], kind: str, rep: Dict[str, Any]) ->
         if bad:
             _hold(rep, f"post-fix check failed: {bad}")
             return
-        after_gates = deterministic_gates(env, cur, kind) + [dates_gate(cur, kind, rep.get("_src_texts", []))[0]]
+        after_gates = deterministic_gates(env, cur, kind) + [
+            dates_gate(cur, kind, rep.get("_src_texts", []), rep.get("_source_days", frozenset()))[0]]
         again = [g for g in after_gates if not g["ok"] and not (rep.get("no_publish") and g["name"] in SENSITIVE_GATES)]
         rep["gates_after_fix"] = after_gates
         if kind == "bot" and rep.get("_fact_srcs") is not None:

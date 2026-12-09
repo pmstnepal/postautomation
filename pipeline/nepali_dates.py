@@ -296,7 +296,8 @@ def _pairs(dates: List[Dict[str, Any]], s: str) -> List[Tuple[Dict[str, Any], Di
     return out
 
 
-def check_text(text: str, source_texts: List[str], where: str = "text") -> List[Dict[str, Any]]:
+def check_text(text: str, source_texts: List[str], where: str = "text",
+               sourced_weekdays: frozenset[date] = frozenset()) -> List[Dict[str, Any]]:
     """Problems for one text field. Each: {kind, found, expected (or None), where, span}.
     kinds: bs_as_ad, invalid, mismatch, unsourced."""
     s = normalize(text)
@@ -348,9 +349,9 @@ def check_text(text: str, source_texts: List[str], where: str = "text") -> List[
                     continue
         else:
             if y is None and m and d:
-                ok = (m, d) in keys["ad_md"]
+                ok = (m, d) in keys["ad_md"] or any((day.month, day.day) == (m, d) for day in sourced_weekdays)
             elif y and m and d:
-                ok = date(y, m, d) in keys["ad"]
+                ok = date(y, m, d) in keys["ad"] or date(y, m, d) in sourced_weekdays
             elif y and m:
                 ok = (y, m) in keys["ad_ym"]
             else:
@@ -360,7 +361,8 @@ def check_text(text: str, source_texts: List[str], where: str = "text") -> List[
     return probs
 
 
-def check_draft(fields: Dict[str, str], source_texts: List[str]) -> Dict[str, Any]:
+def check_draft(fields: Dict[str, str], source_texts: List[str],
+                sourced_weekdays: frozenset[date] = frozenset()) -> Dict[str, Any]:
     """fields: {title, excerpt, content (html ok), seoTitle, seoDescription, seoFocusKeyword, tags (joined)}.
     -> {problems: [...], findings: [{where, text, calendar, ...}], ok}. Rule (a) sourced/derivable, (b) pairs exact,
     (c) no BS-range year as AD."""
@@ -373,7 +375,7 @@ def check_draft(fields: Dict[str, str], source_texts: List[str]) -> Dict[str, An
         for r in detect_dates(txt):
             findings.append({"where": where, "text": r["text"], "calendar": r["calendar"], "y": r["y"], "m": r["m"],
                              "d": r["d"], "ambiguous": r["ambiguous"]})
-        problems += check_text(txt, source_texts, where)
+        problems += check_text(txt, source_texts, where, sourced_weekdays)
     return {"problems": problems, "findings": findings, "ok": not problems}
 
 

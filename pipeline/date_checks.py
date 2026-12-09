@@ -209,6 +209,70 @@ def _sentence_around(text: str, start: int, end: int) -> str:
     return text[a:end].strip()
 
 
+_WEEKDAY_FUTURE = re.compile(
+    r"\b(?:next|upcoming|will|shall|resumes?|scheduled|to play|going to|set to|begins?|starts?|opens?|"
+    r"have (?:their|a) (?:\w+ )?fixture)\b", re.I)
+_WEEKDAY_PAST = re.compile(
+    r"\b(?:last|past|was|were|had|did|held|met|won|lost|beat|took|made|came|went|saw|said|"
+    r"[a-z]{3,}ed)\b", re.I)
+
+
+def _weekday_candidates(text: str, phrase: Dict[str, Any], pub: date) -> Tuple[date, ...]:
+    kind, weekday = phrase["kind"], phrase["val"]
+    if kind == "wd_this":
+        return (resolve(kind, weekday, pub),)
+    ahead = (weekday - pub.weekday()) % 7
+    if ahead == 0:
+        return (resolve(kind, weekday, pub),)
+    future = pub + timedelta(days=ahead)
+    past = future - timedelta(days=7)
+    if kind == "wd_next":
+        return (future,)
+    if kind == "wd_last":
+        return (past,)
+
+    start, end = phrase["span"]
+    before = re.split(r"[.!?;:\n,]", text[:start])[-1]
+    after = re.split(r"[.!?;:\n,]", text[end:], maxsplit=1)[0]
+    # A future cue governs the clause even when its verb is a past participle.
+    context = before + phrase["phrase"]
+    if _WEEKDAY_FUTURE.search(context):
+        return (future,)
+    if _WEEKDAY_PAST.search(context):
+        return (past,)
+    future_cue, past_cue = _WEEKDAY_FUTURE.search(after), _WEEKDAY_PAST.search(after)
+    if future_cue or past_cue:
+        return (future if future_cue and (not past_cue or future_cue.start() <= past_cue.start()) else past,)
+    return (past, future)
+
+
+def source_weekdays(text: str, pub: date) -> Iterable[Tuple[str, Tuple[date, ...]]]:
+    explicit = [r["span"] for r in nepali_dates.detect_dates(text)]
+    explicit += [r["span"] for r in weekday_date_phrases(text, pub)]
+    # Also exclude weekdays attached to explicit BS dates.
+    for start, end in list(explicit):
+        before = re.search(r"\b" + WD_RX + r"\.?,?\s*(?:the\s+)?$", text[:start], re.I)
+        after = re.match(r"\s*[,(]\s*(?:on\s+)?" + WD_RX + r"\b", text[end:], re.I)
+        if before:
+            explicit.append(before.span())
+        if after:
+            explicit.append((end, end + after.end()))
+    for phrase in relative_phrases(text, explicit):
+        if phrase["kind"].startswith("wd_"):
+            yield phrase["phrase"], _weekday_candidates(text, phrase, pub)
+
+
+def sourced_weekdays(sources: Iterable[Dict[str, Any]]) -> frozenset[date]:
+    return frozenset(
+        day
+        for source in sources
+        if (pub := parse_date(source.get("date")))
+        for field in ("title", "text")
+        for _, days in source_weekdays(str(source.get(field) or ""), pub)
+        for day in days
+    )
+
+
 def check_plausibility(text: str, where: str, pub: Optional[date]) -> List[Dict[str, Any]]:
     if pub is None:
         return []
@@ -334,19 +398,24 @@ def repair_conflict(draft: Dict[str, Any], finding: Dict[str, Any]) -> bool:
     return True
 
 
-def source_date_notes(source_texts: List[str], pub_dates: List[date], ref: date) -> Dict[str, Any]:
+def source_date_notes(source_texts: List[str], pub_dates: List[date], ref: date,
+                      dated_texts: Optional[List[Tuple[str, date]]] = None) -> Dict[str, Any]:
     """What the writer is told: source publication dates (with weekday), the relative phrases of the sources resolved to absolute
     days, and date conflicts."""
     pub = max(pub_dates) if pub_dates else None
     rel = []
-    if pub:
-        seen = set()
-        for t in source_texts:
-            for r in relative_phrases(t):
-                key = r["phrase"].lower()
-                if key not in seen:
-                    seen.add(key)
-                    rel.append(f'"{r["phrase"]}" in a source = {fmt_abs(resolve(r["kind"], r["val"], pub))}'
-                               if r["kind"] != "week" else f'"{r["phrase"]}" in a source = the week of {fmt_abs(resolve(r["kind"], r["val"], pub), False)}')
-    return {"pub": [f"{d.isoformat()} ({WEEKDAY_NAMES[d.weekday()]})" for d in sorted(set(pub_dates))], "relative": rel[:8],
+    if dated_texts is None:
+        dated_texts = [(t, pub) for t in source_texts] if pub else []
+    for text, published in dated_texts:
+        for phrase, days in source_weekdays(text, published):
+            if len(days) == 1:
+                rel.append(f'"{phrase}" in a source = {fmt_abs(days[0])}')
+        for r in relative_phrases(text):
+            if r["kind"].startswith("wd_"):
+                continue
+            day = resolve(r["kind"], r["val"], published)
+            meaning = f"the week of {fmt_abs(day, False)}" if r["kind"] == "week" else fmt_abs(day)
+            rel.append(f'"{r["phrase"]}" in a source = {meaning}')
+    return {"pub": [f"{d.isoformat()} ({WEEKDAY_NAMES[d.weekday()]})" for d in sorted(set(pub_dates))],
+            "relative": list(dict.fromkeys(rel))[:8],
             "conflicts": [f"{c['dates'][0]} vs {c['dates'][1]}: {c['a'][:70]!r} / {c['b'][:70]!r}" for c in date_conflicts(source_texts, ref)]}

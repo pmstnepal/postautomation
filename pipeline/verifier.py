@@ -133,13 +133,14 @@ def find_unclaimed(draft: Dict[str, Any], exempt_text: str = "", outlets=frozens
     claims = [c for c in (draft.get("claims") or []) if isinstance(c, dict)]
     blob = " ".join(str(c.get("text", "")) for c in claims).lower()
     blob_nums = {_norm_num(n) for n in _NUM_RE.findall(blob)}
+    claim_number_words = core_facts.number_word_values(blob)
     allowed_words = set(re.findall(r"[a-z0-9'’-]+", f"{blob} {exempt_text.lower()}"))
     out: List[str] = []
     for n in _NUM_RE.findall(text):
         k = _norm_num(n)
         if len(k.rstrip("%")) <= 1 and not k.endswith("%"):
             continue  # lone digits ("1 in 5", list numbering) are noise
-        if k not in blob_nums and f"number {n}" not in out:
+        if k not in blob_nums and k not in claim_number_words and f"number {n}" not in out:
             out.append(f"number {n}")
     for sentence in re.split(r"(?<=[.!?])\s+|\n+", core_facts.clean_quotes(text)):
         words = sentence.split(" ", 1)
@@ -407,7 +408,10 @@ def verify_article(llm, cfg: Dict[str, Any], topic: Dict[str, Any], draft: Dict[
         if u.startswith("name "):
             return core_facts.match_name(u[5:], cf_corpus)[0] == "exact"
         if u.startswith("number "):
-            return all(n["value"] in cf_corpus.numbers for n in core_facts.extract_numbers(u[7:])) and bool(core_facts.extract_numbers(u[7:]))
+            numbers = core_facts.extract_numbers(u[7:])
+            return bool(numbers) and all(
+                n["value"] in cf_corpus.numbers or n["value"] in cf_corpus.number_word_values for n in numbers
+            )
         return False
     unclaimed = [u for u in unclaimed if not _in_sources(u)]
     n_num = sum(1 for u in unclaimed if u.startswith("number "))
@@ -415,7 +419,8 @@ def verify_article(llm, cfg: Dict[str, Any], topic: Dict[str, Any], draft: Dict[
     if unclaimed:
         quality = round(max(0.0, quality - min(UNCLAIMED_PENALTY_CAP, UNCLAIMED_PENALTY * len(unclaimed))), 1)
         flags.append("unclaimed facts in article body: " + "; ".join(unclaimed[:10]))
-    dates = nepali_dates.check_draft(nepali_dates.draft_fields(draft), nepali_dates.source_texts(topic["sources"]))
+    dates = nepali_dates.check_draft(nepali_dates.draft_fields(draft), nepali_dates.source_texts(topic["sources"]),
+                                     cf_corpus.sourced_weekdays)
     date_problems = [nepali_dates.describe_problem(p) for p in dates["problems"]]
     if date_problems:
         flags.append("date: " + "; ".join(date_problems[:5]))

@@ -138,7 +138,8 @@ def test_facts_table_tells_the_writer_the_resolved_dates_and_conflicts():
     srcs = [{"text": SRC_A + " The vote was held yesterday.", "date": "2026-03-01"}, {"text": SRC_B, "date": "2026-03-02"}]
     t = cf.facts_table(srcs)
     assert "SOURCE PUBLICATION DATES: 2026-03-01 (Sunday); 2026-03-02 (Monday)" in t
-    assert '"yesterday" in a source = Sunday, March 1' in t and "DATE CONFLICTS" in t and "2026-03-05 vs 2026-03-07" in t
+    assert '"yesterday" in a source = Saturday, February 28' in t
+    assert "DATE CONFLICTS" in t and "2026-03-05 vs 2026-03-07" in t
 
 
 def test_verifier_repairs_and_records_date_checks(monkeypatch):
