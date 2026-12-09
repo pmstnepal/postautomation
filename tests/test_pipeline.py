@@ -184,6 +184,56 @@ def test_publish_all_409_records_state_and_does_not_fail(tmp_path):
     assert out2["results"][0]["result"] == "duplicate"
 
 
+@pytest.mark.parametrize("failure", ["figure", "brief_credit", "bad_key", "credit_url", "api_rejection", "media_failure"])
+def test_publish_posts_with_image_failure_note(tmp_path, monkeypatch, failure):
+    from pipeline.common import RunContext
+
+    cfg = cfgmod.load_config(None, {"dry_run": False}, env={})
+    ctx = RunContext("image", cfg, tmp_path, dry_run=False)
+    article = {"topic": {"topic": "T", "category": "news", "sources": SOURCES},
+               "draft": {"title": "Hello World", "excerpt": "Kathmandu quake", "html": "<p>Kathmandu quake.</p>",
+                         "problems": [], "seo": dict(GOOD_SEO), "tags": list(GOOD_SEO["keywords"])},
+               "verification": {"quality_score": 99, "claims_verified": True, "flags": []}}
+    key = "media/u/00000000-0000-0000-0000-000000000001"
+    broken = {
+        "figure": {"figures": [{"src": "https://other.example/a.webp", "caption": "Photo", "credit": "Owner"}]},
+        "brief_credit": {"imageKey": key, "image_source": "brief"},
+        "bad_key": {"imageKey": "invalid"},
+        "credit_url": {"imageKey": key, "image_credit": "Photo: Owner", "image_source_url": "https://["},
+        "api_rejection": {"imageKey": key, "image_credit": "Photo: Owner"},
+    }
+    ctx.write("write", {"articles": [article]})
+    ctx.write("freshness", {"decisions": {"T": {"verdict": "NEW"}}})
+    if failure == "media_failure":
+        from pipeline import media
+
+        def fail(*args, **kwargs):
+            raise RuntimeError("mock media failure")
+
+        monkeypatch.setattr(media.source_images, "find", fail)
+        monkeypatch.setattr(media, "build_pool", fail)
+        monkeypatch.setattr(media.cards, "render_variants", fail)
+        cfg.update(image_policy="licensed_or_card", codex_images=False, theme_graphics=False)
+        broken[failure] = media.process_article(cfg, article, dry_run=True)
+        assert broken[failure]["image_source"] == "none"
+    ctx.write("media", {"items": [{"topic": "T", **broken[failure]}]})
+    sent = []
+
+    def post(*args, json, **kwargs):
+        sent.append(json)
+        if "imageKey" in json:
+            return FakeResp(400, {"error": "imageKey rejected"})
+        return FakeResp(200, {"id": "1"})
+
+    api = SimpleNamespace(base_url="http://x", cognito_client=SimpleNamespace(get_auth_headers=lambda: {}),
+                          session=SimpleNamespace(post=post), get_article_by_slug_quiet=lambda slug: None)
+    result = publisher.publish_all(ctx, api, env={})["results"][0]
+    assert result["result"] == "posted" and any(note.startswith("image: ") for note in result["image_notes"])
+    assert sent[-1]["status"] == "pending"
+    assert "imageKey" not in sent[-1] and "<img" not in sent[-1]["content"]
+    assert len(sent) == (2 if failure == "api_rejection" else 1)
+
+
 def test_manual_mode_sends_pending_and_dry_run_never_posts(tmp_path):
     from pipeline.common import RunContext
     cfg = cfgmod.load_config(None, {}, env={})  # dry_run true by default

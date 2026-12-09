@@ -177,16 +177,17 @@ def _img(extra):
             '<p><img src="https://images.example.org/p.jpg"></p>' + extra)
 
 
-def test_inline_image_needs_adjacent_credit(cfg, tmp_path, corroboration):
+def test_inline_image_notes_missing_adjacent_credit(cfg, tmp_path, corroboration):
     far = _img("<p>Tickets are sold online.</p><p>More text here.</p><p>Photo: Ram Thapa</p>")
-    env, api = make_env(cfg, tmp_path, [human_article(content=far)], human_llm(), enforce=False)
-    assert "image_credit" in rv.review_article(env, "h1")["decision_reason"]
     near = _img("<p>Photo: Ram Thapa</p><p>Tickets are sold online.</p>")
-    env, api = make_env(cfg, tmp_path, [human_article(content=near)], human_llm(), enforce=False)
-    assert rv.review_article(env, "h1")["decision"] != "flag_for_author"
     bare = _img("<p>Photo:</p>")
-    env, api = make_env(cfg, tmp_path, [human_article(content=bare)], human_llm(), enforce=False)
-    assert "image_credit" in rv.review_article(env, "h1")["decision_reason"]
+    for content, missing_credit in [(far, True), (near, False), (bare, True)]:
+        env, _ = make_env(cfg, tmp_path, [human_article(content=content)], human_llm(), enforce=False)
+        rep = rv.review_article(env, "h1")
+        assert rep["decision"] != "flag_for_author"
+        image_gate = next(g for g in rep["gates"] if g["name"] == "image_credit")
+        assert image_gate["ok"] and image_gate["warn"] == missing_credit
+        assert ("without a credit line" in image_gate["detail"]) == missing_credit
 
 
 # ---- LOW -----------------------------------------------------------------------------------------------------------------
@@ -356,7 +357,7 @@ def test_publish_gate_compact_line_missing_links_and_old_disclosure():
     assert "AI disclosure" in publisher.footer_check(c, "<p>x</p>" + OLD_FOOTER, allow, mt)
     evil = ok.replace("kathmandupost.com", "evil.example")
     assert "allowlist" in publisher.footer_check(c, evil, allow, mt)
-    assert "photo credit" in publisher.footer_check(c, ok, allow, mt, {"image_credit": "Photo: X"})
+    assert publisher.footer_check(c, ok, allow, mt, {"image_credit": "Photo: X"}) is None
 
 
 def test_reviewer_normalizes_old_bot_footer_with_identical_links(cfg, tmp_path):

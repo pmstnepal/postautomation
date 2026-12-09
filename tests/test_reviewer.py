@@ -457,15 +457,69 @@ def test_human_copying_holds(cfg, tmp_path, monkeypatch):
     assert rep["decision"] == "flag_for_author" and "copying" in rep["decision_reason"]
 
 
-def test_human_external_image_needs_credit(cfg, tmp_path, corroboration):
+def test_caption_dates_are_checked():
+    art = bot_article(content="<p>Festival coverage.</p><figure><img alt='Photo'>"
+                              "<figcaption>The festival began on Mangsir 45, 2081.</figcaption></figure>")
+    result, problems = rv.dates_gate(art, "bot", [])
+    assert not result["ok"]
+    assert any(p["kind"] == "invalid" for p in problems)
+
+
+@pytest.mark.parametrize("failed_reads", [1, 2, 3])
+def test_optional_image_recovers_current_hash_after_put(cfg, tmp_path, monkeypatch, failed_reads):
+    cfg["review"]["repair_images"] = True
+    env, api = make_env(cfg, tmp_path, [bot_article()], bot_llm(*ALL_OK), enforce=True)
+    monkeypatch.setattr(rv, "regenerate_image", lambda *args: {
+        "imageKey": "media/u/new", "credit": "Photo: Kathmandu Post"
+    })
+    get = api.get_article_by_id
+    remaining = failed_reads
+
+    def interrupted_get(aid):
+        nonlocal remaining
+        if api.ops("PUT") and remaining:
+            remaining -= 1
+            raise ArticleApiError("unavailable", 503, "")
+        return get(aid)
+
+    monkeypatch.setattr(api, "get_article_by_id", interrupted_get)
+    rep = rv.review_article(env, "b1")
+    assert len(api.ops("PUT")) == 1 and remaining == 0
+    if failed_reads < 3:
+        assert rep["published"], rep["decision_reason"]
+        assert api.ops("PATCH") == [("PATCH", "b1", "published", api._hash("b1"))]
+        assert api._hash("b1") != rep["review_hash_seen"]
+    else:
+        assert rep["deferred"] and not rep["record"]
+        assert not api.ops("PATCH")
+        assert "b1" not in env.hist["reviewed"]
+
+
+def test_human_external_image_missing_credit_is_a_note(cfg, tmp_path, corroboration):
     art = human_article(featuredImage="https://images.example.org/p.jpg")
-    env, api = make_env(cfg, tmp_path, [art], human_llm(), enforce=True)
+    env, api = make_env(cfg, tmp_path, [art], human_llm())
     rep = rv.review_article(env, "h1")
-    assert rep["decision"] == "flag_for_author" and "image_credit" in rep["decision_reason"]
+    assert rep["decision"] != "flag_for_author"
+    image_gate = next(g for g in rep["gates"] if g["name"] == "image_credit")
+    assert image_gate["ok"] and image_gate["warn"]
+    assert "without a credit line" in image_gate["detail"]
     art = human_article(featuredImage="https://images.example.org/p.jpg",
                         content="<p>The Nepali film festival opens in Dallas on Saturday with 20 films.</p><p>Photo: Ram Thapa.</p>")
     env, api = make_env(cfg, tmp_path, [art], human_llm(), enforce=True)
     assert rv.review_article(env, "h1")["decision"] == "publish"
+
+
+def test_human_post_with_uncredited_external_image_is_published(cfg, tmp_path, corroboration):
+    art = human_article()
+    cfg["exclude_keywords"] = ["excluded phrase"]
+    art["content"] += '<p><img src="https://images.example.org/p.jpg" alt="excluded phrase 2026"></p>'
+    env, api = make_env(cfg, tmp_path, [art], human_llm(), enforce=True)
+
+    rep = rv.review_article(env, "h1")
+
+    assert rep["decision"] == "publish"
+    assert api.arts["h1"] == dict(art, status="published")
+    assert not api.ops("PUT")
 
 
 # ---- modes, caps, errors, reports ---------------------------------------------------------------------------------------

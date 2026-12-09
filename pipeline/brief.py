@@ -41,7 +41,6 @@ def _need(cond: bool, msg: str) -> None:
 def load_brief(root, brief_id: str) -> Dict[str, Any]:
     """Load + strictly validate. Returns the brief dict plus `_dir`, `_hash`, `_notes_hash`, `usable` (rights-confirmed
     images with their paths)."""
-    from . import media
     _need(isinstance(brief_id, str) and bool(BRIEF_ID_RE.match(brief_id)), f"bad brief id {str(brief_id)[:40]!r}")
     base = briefs_root(root).resolve()
     d = (base / brief_id).resolve()
@@ -56,7 +55,7 @@ def load_brief(root, brief_id: str) -> Dict[str, Any]:
     _need(isinstance(b, dict), "brief.json must be an object")
     unknown = sorted(set(b) - TOP_KEYS)
     _need(not unknown, f"unknown key(s) {unknown}")
-    missing = sorted(TOP_KEYS - set(b))
+    missing = sorted(TOP_KEYS - {"images"} - set(b))
     _need(not missing, f"missing key(s) {missing}")
     _need(b["id"] == brief_id, "id does not match the folder name")
     try:
@@ -76,43 +75,67 @@ def load_brief(root, brief_id: str) -> Dict[str, Any]:
     for u in links:
         p = urlparse(u) if isinstance(u, str) else None
         _need(bool(p and p.scheme in ("http", "https") and p.hostname and len(u) <= 2000), f"bad link {str(u)[:60]!r}")
-    imgs = b["images"]
-    _need(isinstance(imgs, list) and len(imgs) <= 5, "images must be a list of at most 5")
-    usable, seen = [], set()
+    imgs = b.get("images", [])
+    usable, seen, notes = [], set(), []
+    if not isinstance(imgs, list) or len(imgs) > 5:
+        notes.append("image: images must be a list of at most 5")
+        imgs = []
     for im in imgs:
-        _need(isinstance(im, dict), "image entry must be an object")
-        bad = sorted(set(im) - IMG_KEYS)
-        _need(not bad, f"unknown image key(s) {bad}")
-        _need(IMG_KEYS <= set(im), "image entry needs file, caption, credit, rights_confirmed")
-        f = im["file"]
-        _need(isinstance(f, str) and bool(IMG_FILE_RE.match(f)), f"bad image file name {str(f)[:40]!r}")
-        _need(f not in seen, f"duplicate image {f}")
-        seen.add(f)
-        _need(isinstance(im["caption"], str) and len(im["caption"]) <= 300, "caption must be text <= 300 chars")
-        _need(isinstance(im["credit"], str) and len(im["credit"]) <= 200, "credit must be text <= 200 chars")
-        _need(isinstance(im["rights_confirmed"], bool), "rights_confirmed must be true/false")
-        p = (d / "images" / f).resolve()
-        _need(p.parent == (d / "images").resolve() and p.is_file(), f"image {f} missing")
-        _need(p.stat().st_size <= MAX_IMAGE_BYTES, f"image {f} is larger than 10 MB")
         try:
-            img = media.load_image(p.read_bytes())
+            usable.append(_load_photo(d, im, seen))
         except Exception as e:
-            raise BriefError(f"brief: image {f} is not a valid image ({type(e).__name__}: {str(e)[:80]})") from None
-        _need(img.format in media.FORMATS, f"image {f}: format {img.format} not allowed")
-        if im["rights_confirmed"]:
-            usable.append({"file": f, "path": str(p), "caption": im["caption"].strip(), "credit": im["credit"].strip()})
+            notes.append(f"image: {str(e)[:160] or type(e).__name__}")
     out = dict(b)
+    editorial = {k: v for k, v in b.items() if k != "images"}
     out.update(_dir=str(d), _hash=sha256_hex(json.dumps(b, sort_keys=True, ensure_ascii=False)),
-               _notes_hash=sha256_hex(notes_text(b)), usable=usable)
+               _editorial_hash=sha256_hex(json.dumps(editorial, sort_keys=True, ensure_ascii=False)),
+               _notes_hash=sha256_hex(notes_text(b)), usable=usable, image_notes=notes)
     return out
+
+
+def _load_photo(d, im, seen):
+    from . import media
+    _need(isinstance(im, dict), "image entry must be an object")
+    bad = sorted(set(im) - IMG_KEYS)
+    _need(not bad, f"unknown image key(s) {bad}")
+    _need(IMG_KEYS <= set(im), "image entry needs file, caption, credit, rights_confirmed")
+    f = im["file"]
+    _need(isinstance(f, str) and bool(IMG_FILE_RE.match(f)), f"bad image file name {str(f)[:40]!r}")
+    _need(f not in seen, f"duplicate image {f}")
+    seen.add(f)
+    _need(isinstance(im["caption"], str) and len(im["caption"]) <= 300, "caption must be text <= 300 chars")
+    _need(isinstance(im["credit"], str) and len(im["credit"]) <= 200, "credit must be text <= 200 chars")
+    _need(isinstance(im["rights_confirmed"], bool), "rights_confirmed must be true/false")
+    _need(im["rights_confirmed"], f"rights not confirmed for {f}")
+    p = (d / "images" / f).resolve()
+    _need(p.parent == (d / "images").resolve() and p.is_file(), f"image {f} missing")
+    _need(p.stat().st_size <= MAX_IMAGE_BYTES, f"image {f} is larger than 10 MB")
+    try:
+        img = media.load_image(p.read_bytes())
+    except Exception as e:
+        raise BriefError(f"brief: image {f} is not a valid image ({type(e).__name__}: {str(e)[:80]})") from None
+    _need(img.format in media.FORMATS, f"image {f}: format {img.format} not allowed")
+    return {"file": f, "path": str(p), "caption": im["caption"].strip(), "credit": im["credit"].strip()}
 
 
 def verify_meta(root, m: Dict[str, Any]) -> Dict[str, Any]:
     """The brief meta carried on a topic must match the stored brief (id, basis, hash, notes hash)."""
     b = load_brief(root, (m or {}).get("id"))
-    _need(b["_hash"] == m.get("hash") and b["_notes_hash"] == m.get("notes_hash") and b["basis"] == m.get("basis"),
+    _need(matches_record(b, m.get("hash"), m.get("editorial_hash"), m.get("notes_hash")) and b["basis"] == m.get("basis"),
           "brief metadata does not match the stored brief")
     return b
+
+
+def matches_record(b, full_hash, editorial_hash, notes_hash):
+    if editorial_hash is not None:
+        if b["_editorial_hash"] != editorial_hash:
+            return False
+        if b["_hash"] != full_hash:
+            b["image_notes"].append("image: brief photo metadata changed; skipping brief photos")
+            b["usable"] = []
+    elif b["_hash"] != full_hash:
+        return False
+    return b["_notes_hash"] == notes_hash
 
 
 def notes_text(b: Dict[str, Any]) -> str:
@@ -120,7 +143,7 @@ def notes_text(b: Dict[str, Any]) -> str:
 
 
 def meta(b: Dict[str, Any]) -> Dict[str, Any]:
-    return {"id": b["id"], "basis": b["basis"], "hash": b["_hash"], "notes_hash": b["_notes_hash"],
+    return {"id": b["id"], "basis": b["basis"], "hash": b["_hash"], "notes_hash": b["_notes_hash"], "editorial_hash": b["_editorial_hash"],
             "links": list(b["links"]), "images": len(b["usable"])}
 
 
@@ -144,9 +167,7 @@ def notes_source(b: Dict[str, Any]) -> Dict[str, Any]:
 def load_for_topic(root, topic: Dict[str, Any]) -> Dict[str, Any]:
     """Reload the brief named by topic['brief'] and require it to be unchanged since scouting."""
     m = topic.get("brief") or {}
-    b = load_brief(root, m.get("id"))
-    _need(b["_hash"] == m.get("hash"), "brief.json changed after the run started")
-    return b
+    return verify_meta(root, m)
 
 
 def credit_label(credit: str) -> str:

@@ -43,6 +43,10 @@ class PublishError(RuntimeError):
     """Hard failure (e.g. API 400)."""
 
 
+class ArticleRejected(PublishError):
+    """The API rejected the request before creating an article."""
+
+
 class AlreadyPosted(Exception):
     pass
 
@@ -288,8 +292,8 @@ def post_article(api, payload: Dict[str, Any]) -> Dict[str, Any]:
     r = api.session.post(f"{api.base_url}/articles", json=payload, headers=headers, timeout=30)
     if r.status_code == 409:
         raise AlreadyPosted(payload["slug"])
-    if r.status_code == 400:
-        raise PublishError(f"API rejected article (400): {r.text[:300]}")
+    if r.status_code in (400, 422):
+        raise ArticleRejected(f"API rejected article ({r.status_code}): {r.text[:300]}")
     try:
         r.raise_for_status()
     except requests.HTTPError as e:
@@ -490,8 +494,7 @@ def figures_check(content: str, hosts) -> Optional[str]:
 def footer_check(cfg, content: str, allow, max_tier: int, media: Optional[Dict[str, Any]] = None,
                  basis: Optional[str] = None, brief_links: Optional[List[str]] = None, category: Optional[str] = None,
                  need: Optional[int] = None) -> Optional[str]:
-    """pmst-sources compact line with >= min_sources independent allowlisted links (+ the photo credit when the image
-    needs one); an old-style AI-disclosure footer is refused (regression guard)."""
+    """Check the source links and structure of the compact footer."""
     from .common import allow_lookup
     soup = BeautifulSoup(content or "", "lxml")
     if len(soup.select("section.pmst-sources")) > 1 or len(soup.select("p.pmst-sources-line")) > 1:
@@ -506,14 +509,12 @@ def footer_check(cfg, content: str, allow, max_tier: int, media: Optional[Dict[s
     if basis == "original":
         if not is_orig_line:
             return f"original story footer must start with {ORIGINAL_LEAD!r}"
-        links, credit = parse_line(line)
+        links, _credit = parse_line(line)
         allowed = {canonical_url(u) for u in (brief_links or [])}
         stray = [h for h, _l in links if canonical_url(h) not in allowed]
         if stray:
             return f"original story footer links not from the brief: {stray[:2]}"
-        if (media or {}).get("figures") or (media or {}).get("image_source") == "brief":
-            if credit is None or "Photos" not in line.get_text(" "):
-                return "original story footer is missing the 'Photos: ...' credit"
+
         return None
     if is_orig_line:
         return "'Source: PMST US-Nepal reporting' footer is only allowed for original stories"
@@ -534,8 +535,7 @@ def footer_check(cfg, content: str, allow, max_tier: int, media: Optional[Dict[s
     need = int(cfg["min_sources"]) if need is None else int(need)
     if len(doms) < need:
         return f"pmst-sources line has {len(doms)} independent allowlisted link(s) < required {need}"
-    if media and media.get("image_credit") and not re.search(r"Photo|Poster|Image|Illustration", line.get_text(" ")):
-        return "photo credit missing from the pmst-sources line"
+
     return None
 
 
@@ -576,15 +576,12 @@ def gate_check(cfg: Dict[str, Any], article: Dict[str, Any], decisions: Dict[str
                        topic.get("category") if basis != "original" else None, need_src if basis != "original" else None)
     if why:
         return why
-    why = figures_check(content, cdn_hosts(cfg))
-    if why:
-        return why
+
     from .common import DISCLAIMER_RE
     bad_sent = next((x for x in re.split(r"(?<=[.!?])\s+", core_facts.plain_text(content)) if DISCLAIMER_RE.search(x)), None)
     if bad_sent:   # footer rule: no AI / translation lines inside a post
         return f"disclaimer: an AI/translation disclaimer is in the body: {bad_sent[:100]!r}"
-    caps = [credit_caption_text(f) for f in (media or {}).get("figures") or []]
-    facts = core_facts.check_fields(core_facts.payload_fields(payload, caps), core_facts.corpus_for_topic(topic, cfg),
+    facts = core_facts.check_fields(core_facts.payload_fields(payload), core_facts.corpus_for_topic(topic, cfg),
                                     include_dates=False)
     why = core_facts.refusal_reason(facts)
     if why:
@@ -594,6 +591,68 @@ def gate_check(cfg: Dict[str, Any], article: Dict[str, Any], decisions: Dict[str
     draft = article.get("draft") or {}
     raw = draft.get("tags") or (draft.get("seo") or {}).get("keywords") or []
     return seo_check(payload, raw_tags=raw)
+
+
+def prepare_media(cfg, article, media):
+    """Validate optional media before building the pending article."""
+    clean = dict(media)
+    notes = clean["image_notes"] = list(media.get("image_notes") or [])
+    topic = article["topic"]
+    original = (topic.get("brief") or {}).get("basis") == "original"
+    key, credit = media.get("imageKey"), media.get("image_credit")
+    figures = []
+    supplied = media.get("figures") or []
+    if not isinstance(supplied, list):
+        notes.append("image: invalid figure list")
+        supplied = []
+    for fig in supplied:
+        try:
+            why = figures_check(embed_figures("", [fig]), cdn_hosts(cfg))
+            if why is None:
+                caption = credit_caption_text(fig)
+                facts = core_facts.check_fields({"caption": caption}, core_facts.corpus_for_topic(topic, cfg),
+                                                include_dates=False)
+                why = core_facts.refusal_reason(facts)
+                if why is None:
+                    from .common import DISCLAIMER_RE
+                    dates = nepali_dates.check_draft({"caption": caption}, nepali_dates.source_texts(topic["sources"]),
+                                                     date_checks.sourced_weekdays(topic["sources"]))["problems"]
+                    if dates or DISCLAIMER_RE.search(caption):
+                        why = "embedded image caption failed the date or disclosure check"
+            if why:
+                notes.append(f"image: {why}")
+            else:
+                figures.append(fig)
+        except Exception as e:
+            notes.append(f"image: unusable figure ({type(e).__name__})")
+    if key is not None and (not isinstance(key, str) or not re.fullmatch(
+            r"media/u/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", key, re.I)):
+        notes.append("image: invalid imageKey")
+        key = None
+    if media.get("image_source") == "brief" or figures:
+        if not isinstance(credit, str) or not credit.strip() or (original and not credit.startswith("Photos:")):
+            notes.append("image: brief photos are missing their footer credit")
+            key, figures = None, []
+    if credit is not None and (not isinstance(credit, str) or not credit.strip()):
+        notes.append("image: invalid image credit")
+        key, figures = None, []
+    if media.get("image_source_url"):
+        try:
+            url = urlparse(media["image_source_url"])
+            if url.scheme not in ("https", "http") or not url.hostname:
+                raise ValueError("invalid image credit URL")
+        except (ValueError, TypeError, AttributeError):
+            notes.append("image: invalid image credit URL")
+            key, figures = None, []
+    if not key and not figures and len(notes) > len(media.get("image_notes") or []):
+        clean.update(image_credit=None, image_source_url=None, image_source="none")
+    clean.update(imageKey=key, figures=figures)
+    return clean
+
+
+def drop_media(item, reason):
+    item["image_notes"].append(f"image: {reason}")
+    item.update(imageKey=None, figures=[], image_credit=None, image_source_url=None, image_source="none")
 
 
 def publish_all(ctx, api=None, env=None) -> Dict[str, Any]:
@@ -623,7 +682,12 @@ def publish_all(ctx, api=None, env=None) -> Dict[str, Any]:
         if topic.get("brief"):   # never trust the basis recorded on the topic alone: reload the stored brief
             from . import brief as briefmod
             try:
-                briefmod.verify_meta(ctx.root, topic["brief"])
+                b = briefmod.verify_meta(ctx.root, topic["brief"])
+                if b.get("image_notes"):
+                    item = media_items.setdefault(topic["topic"], {})
+                    item.setdefault("image_notes", []).extend(b["image_notes"])
+                    if item.get("image_origin") == "brief" and len(b["usable"]) != item.get("brief_images"):
+                        item.update(imageKey=None, figures=[], image_credit=None, image_source_url=None, image_source="none")
             except briefmod.BriefError as e:
                 refusals.append({"topic": topic["topic"], "reason": f"brief: {e}"})
                 results.append({"topic": topic["topic"], "result": "refused", "reason": f"brief: {e}"})
@@ -648,9 +712,20 @@ def publish_all(ctx, api=None, env=None) -> Dict[str, Any]:
             continue
         n_dom = len({s["domain"] for s in topic["sources"]})
         status = POSTER_STATUS  # the poster never publishes; auto-publish belongs to the (future) reviewer
-        payload = build_payload(cfg, article, media_items.get(topic["topic"], {}), status)
+        item = prepare_media(cfg, article, media_items.get(topic["topic"], {}))
+        try:
+            payload = build_payload(cfg, article, item, status)
+        except Exception as e:
+            drop_media(item, f"payload could not include media ({type(e).__name__})")
+            payload = build_payload(cfg, article, item, status)
         slug = payload["slug"]
-        why = gate_check(cfg, article, decisions, payload, allow, media_items.get(topic["topic"], {}))
+        why = gate_check(cfg, article, decisions, payload, allow)
+        if why and (item.get("figures") or item.get("image_credit")):
+            without_images = dict(item, imageKey=None, figures=[], image_credit=None, image_source_url=None)
+            fallback = build_payload(cfg, article, without_images, status)
+            if gate_check(cfg, article, decisions, fallback, allow) is None:
+                drop_media(item, why)
+                payload, why = fallback, None
         if why:
             log.warning("publish gate refused %r: %s", topic["topic"], why)
             refusals.append({"topic": topic["topic"], "reason": why})
@@ -660,18 +735,28 @@ def publish_all(ctx, api=None, env=None) -> Dict[str, Any]:
             results.append({"topic": topic["topic"], "result": "refused", "reason": why})
             continue
         meta = {"external_id": ext, "status": status, "quality_score": article["verification"]["quality_score"],
-                "claims_verified": article["verification"]["claims_verified"], "flags": article["verification"]["flags"]}
+                "claims_verified": article["verification"]["claims_verified"], "flags": article["verification"]["flags"],
+                "image_notes": item["image_notes"], "image_source": item.get("image_source", "none"),
+                "image_credit": item.get("image_credit")}
         if ctx.dry_run:
             (ctx.run_dir / f"preview_{slug}.html").write_text(preview_html(payload, meta), encoding="utf-8")
             results.append({"topic": topic["topic"], "result": "dry_run", "slug": slug, **meta})
-            freshness.record_history(ctx, article, ext, slug, None, True, media_items.get(topic["topic"]))   # flagged dry_run: never blocks real posts
+            freshness.record_history(ctx, article, ext, slug, None, True, item)   # flagged dry_run: never blocks real posts
             continue
         if api.get_article_by_slug_quiet(slug) is not None:
             mark_posted(state_path, ext, slug, "exists")
             results.append({"topic": topic["topic"], "result": "duplicate", "slug": slug})
             continue
         try:
-            created = post_article(api, payload)
+            try:
+                created = post_article(api, payload)
+            except ArticleRejected:
+                if not (item.get("imageKey") or item.get("figures") or item.get("image_credit")):
+                    raise
+                drop_media(item, "API rejected the request with media; retried without images")
+                payload = build_payload(cfg, article, item, status)
+                created = post_article(api, payload)
+                meta.update(image_source="none", image_credit=None)
         except AlreadyPosted:
             mark_posted(state_path, ext, slug, "exists")
             results.append({"topic": topic["topic"], "result": "already_posted", "slug": slug})
@@ -685,7 +770,7 @@ def publish_all(ctx, api=None, env=None) -> Dict[str, Any]:
                          "missing": sorted(sent - got), "extra": sorted(got - sent)} if sent != got or len(api_back) != len(payload["tags"]) else None
             if tag_drift:
                 log.warning("API tags differ from the tags sent for %s: missing %s extra %s", slug, tag_drift["missing"], tag_drift["extra"])
-        freshness.record_history(ctx, article, ext, slug, created.get("id"), False, media_items.get(topic["topic"]))
+        freshness.record_history(ctx, article, ext, slug, created.get("id"), False, item)
         posted += 1
         by_cat[cat] = by_cat.get(cat, 0) + 1
         results.append({"topic": topic["topic"], "result": "posted", "slug": slug, "id": created.get("id"), **meta,

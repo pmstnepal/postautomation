@@ -127,7 +127,7 @@ def record_history(ctx, article: Dict[str, Any], ext_id: str, slug: str, article
     bm = topic.get("brief")
     if bm:   # the reviewer verifies original stories against the stored brief (hash-checked)
         entry.update(basis=bm.get("basis"), brief_id=bm.get("id"), brief_hash=bm.get("hash"),
-                     notes_hash=bm.get("notes_hash"))
+                     notes_hash=bm.get("notes_hash"), brief_editorial_hash=bm.get("editorial_hash"))
     p = history_path(ctx)
     hist = [e for e in load_history(p) if not (e.get("external_id") == ext_id and e.get("dry_run") == entry["dry_run"])]
     hist.append(entry)

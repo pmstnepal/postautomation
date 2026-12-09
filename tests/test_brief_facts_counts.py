@@ -58,9 +58,7 @@ def test_brief_bad_id_and_traversal(tmp_path, bid):
 
 
 def test_brief_rejects_unknown_keys_and_bad_values(tmp_path):
-    for over in ({"extra": 1}, {"basis": "magic"}, {"topic": "abc"}, {"links": ["ftp://x.com"]}, {"category": "politics"},
-                 {"images": [{"file": "../img1.jpg", "caption": "c", "credit": "", "rights_confirmed": True}]},
-                 {"images": [{"file": "img1.jpg", "caption": "c", "credit": "", "rights_confirmed": True, "x": 1}]}):
+    for over in ({"extra": 1}, {"basis": "magic"}, {"topic": "abc"}, {"links": ["ftp://x.com"]}, {"category": "politics"}):
         make_brief(tmp_path, **over)
         with pytest.raises(briefmod.BriefError):
             briefmod.load_brief(tmp_path, BID)
@@ -69,12 +67,13 @@ def test_brief_rejects_unknown_keys_and_bad_values(tmp_path):
 def test_brief_oversize_and_fake_image(tmp_path, monkeypatch):
     make_brief(tmp_path)
     monkeypatch.setattr(briefmod, "MAX_IMAGE_BYTES", 100)
-    with pytest.raises(briefmod.BriefError, match="10 MB"):
-        briefmod.load_brief(tmp_path, BID)
+    b = briefmod.load_brief(tmp_path, BID)
+    assert not b["usable"] and any("10 MB" in note for note in b["image_notes"])
     monkeypatch.undo()
     (tmp_path / "briefs" / BID / "images" / "img1.jpg").write_bytes(b"not an image at all")
-    with pytest.raises(briefmod.BriefError, match="not a valid image"):
-        briefmod.load_brief(tmp_path, BID)
+    b = briefmod.load_brief(tmp_path, BID)
+    assert [photo["file"] for photo in b["usable"]] == ["img2.jpg"]
+    assert any("image img1.jpg is not a valid image" in note for note in b["image_notes"])
 
 
 def test_brief_exclusive_with_categories_and_counts(tmp_path):
@@ -384,6 +383,42 @@ def test_reviewer_publishes_original_post_matching_notes(tmp_path):
     assert rep.get("basis") == "original" and rep["decision"] in ("publish", "fix_then_publish"), rep["decision_reason"]
 
 
+def test_reviewer_removes_unbriefed_and_extra_figures_before_publishing(tmp_path):
+    def figure(number, caption=None):
+        photo = {"caption": f"Festival crowd {number}", "credit": ""}
+        url = f"https://example.org/photo-{number}.webp"
+        caption = publisher.credit_caption(photo) if caption is None else caption
+        return (f'<figure class="pmst-photo"><img src="{url}" alt="{photo["caption"]}">'
+                f"<figcaption>{caption}</figcaption></figure>")
+
+    keep = figure(2)
+    bad = figure(1, "Attack occurred on 2099-01-01.")
+    extra = figure(1)
+    body = "<p>The Nepali film festival opened in Dallas on Saturday.</p><p>About 1,200 people attended the event.</p>"
+    art = _orig_post(tmp_path, body + bad + keep + extra, imageKey="media/u/cover")
+
+    def claims(prompt):
+        assert "Festival crowd 2" in prompt
+        assert "Festival crowd 1" not in prompt
+        assert "2099-01-01" not in prompt
+        return _claims("supported", "supported")
+
+    rep, api = _review(tmp_path, art, claims)
+    assert rep["published"], rep["decision_reason"]
+    assert len(api.ops("PUT")) == 1
+    assert api.arts["b1"]["content"].count("<figure") == 1
+    assert "Festival crowd 2" in api.arts["b1"]["content"]
+    assert api.ops("PATCH")[0][3] == rep["review_hash_after_fix"]
+
+
+def test_reviewer_publishes_original_when_brief_photo_file_is_missing(tmp_path):
+    art = _orig_post(tmp_path)
+    (tmp_path / "briefs" / BID / "images" / "img1.jpg").unlink()
+    rep, _ = _review(tmp_path, art, _claims("supported", "supported"))
+    assert rep["published"], rep["decision_reason"]
+    assert any("img1.jpg missing" in note for note in rep["image_notes"])
+
+
 def test_reviewer_holds_original_when_brief_changed_or_claim_contradicted(tmp_path):
     art = _orig_post(tmp_path)
     d = tmp_path / "briefs" / BID
@@ -397,11 +432,12 @@ def test_reviewer_holds_original_when_brief_changed_or_claim_contradicted(tmp_pa
     assert rep["decision"] == "hold" and not api.ops("PATCH")
 
 
-def test_reviewer_holds_original_with_foreign_image_and_bad_footer(tmp_path):
+def test_reviewer_publishes_original_with_foreign_image_and_note(tmp_path):
     art = _orig_post(tmp_path, html='<p>The Nepali film festival opened in Dallas on Saturday.</p>'
                                     '<figure class="pmst-photo"><img src="https://evil.example/a.webp" alt="x"></figure>')
     rep, _ = _review(tmp_path, art, _claims("supported"))
-    assert rep["decision"] == "hold" and "original_images" in rep["decision_reason"]
+    assert rep["published"], rep["decision_reason"]
+    assert any("image not served from our media CDN" in note for note in rep["image_notes"])
 
 
 def test_reviewer_fixes_bot_name_variant_and_holds_unfixable_fact(tmp_path):

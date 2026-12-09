@@ -45,7 +45,7 @@ log = logging.getLogger("pipeline.review")
 ROOT = Path(__file__).resolve().parent.parent
 EXIT_OK, EXIT_INPUT, EXIT_BLOCKED = 0, 1, 2
 
-BLOCKS = ["p", "li", "h2", "h3", "h4", "blockquote"]
+BLOCKS = ["p", "li", "h2", "h3", "h4", "blockquote", "figcaption"]
 CLAIM_PASS = ("supported", "supported_other_source")
 OWN_IMAGE_HOSTS = ("pmstusnepal.com",)
 # a credit keyword followed by an actual name/source ("Photo: Ram Thapa", "© Getty", "via Reuters")
@@ -142,7 +142,7 @@ def article_check_text(art: Dict[str, Any]) -> str:
     for label, key in (("Excerpt", "excerpt"), ("SEO title", "seoTitle"), ("SEO description", "seoDescription")):
         if (art.get(key) or "").strip():
             head.append(f"{label}: {art.get(key).strip()}")
-    return "\n".join(head) + "\n" + plain_body(art.get("content") or "")
+    return "\n".join(head) + "\n" + plain_body(editorial_content(art.get("content") or ""))
 
 
 def plain_body(content: str) -> str:
@@ -179,7 +179,8 @@ def parse_footer(content: str) -> Dict[str, Any]:
             "credit": credit}
 
 
-def normalize_footer(content: str, names: Optional[Dict[str, str]] = None) -> Optional[str]:
+def normalize_footer(content: str, names: Optional[Dict[str, str]] = None,
+                     image_notes: Optional[List[str]] = None) -> Optional[str]:
     """Bot posts only: rebuild an old-style footer as the current compact line from the SAME links/credit (publisher
     name = the label before ' – '). None when the footer is not legacy / cannot be rebuilt (then nothing is changed)."""
     foot = parse_footer(content)
@@ -191,12 +192,24 @@ def normalize_footer(content: str, names: Optional[Dict[str, str]] = None) -> Op
     links = [(s["url"], publisher.display_name(s["url"], s["label"].split(" – ")[0].split(" - ")[0].strip(), names))
              for s in foot["sources"]]
     c = foot["credit"] or {}
-    new = publisher.sources_line(links, c.get("text"), c.get("url"), c.get("label"))
-    out = pat.sub(lambda m: new, content, count=1)
-    after = parse_footer(out)
-    if [x["url"] for x in after["sources"]] != [x["url"] for x in foot["sources"]] or after["legacy"]:
-        return None
-    return out
+    urls = [x["url"] for x in foot["sources"]]
+    try:
+        new = publisher.sources_line(links, c.get("text"), c.get("url"), c.get("label"))
+        out = pat.sub(lambda _m: new, content, count=1)
+        after = parse_footer(out)
+        if [x["url"] for x in after["sources"]] == urls and not after["legacy"]:
+            return out
+    except (ValueError, TypeError, AttributeError):
+        if not c:
+            raise
+    if c:
+        out = pat.sub(lambda _m: publisher.sources_line(links), content, count=1)
+        after = parse_footer(out)
+        if [x["url"] for x in after["sources"]] == urls and not after["legacy"]:
+            if image_notes is not None:
+                image_notes.append("image: old credit could not be retained when rebuilding the sources footer")
+            return out
+    return None
 
 
 def is_bot(art: Dict[str, Any], bot_ids) -> bool:
@@ -496,9 +509,9 @@ def deterministic_gates(env: ReviewEnv, art: Dict[str, Any], kind: str) -> List[
     else:
         ext = external_images(art, env)
         bad = uncredited_images(art, env, ext)
-        gates.append(gate("image_credit", not bad,
-                          f"external image(s) {bad[:2]} without a credit line" if bad else
-                          (f"external image(s) {ext[:2]} credited" if ext else "no external images")))
+        gates.append(gate("image_credit", True,
+                          f"external image(s) {bad[:2]} without a credit line" if bad else "",
+                          warn=bool(bad)))
     return gates
 
 
@@ -548,12 +561,22 @@ def external_images(art: Dict[str, Any], env: ReviewEnv) -> List[str]:
 DATE_PUT_FIELDS = ("title", "excerpt", "content", "seoTitle", "seoDescription")
 
 
+def editorial_content(content: str) -> str:
+    if not re.search(r"<img\b", content, re.I):
+        return content
+    soup = BeautifulSoup(content, "lxml")
+    for element in soup.find_all("img"):
+        element.decompose()
+    return (soup.body or soup).decode_contents()
+
+
 def dates_gate(art: Dict[str, Any], kind: str, src_texts: List[str],
                source_days=frozenset()) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
     """BS/AD check (pipeline/nepali_dates.py). Bot: all rules vs the cited sources; a pure BS<->AD pair mismatch is
     FIXABLE (replace only the wrong AD value). Human: only pair mismatches, BS-year-as-AD and impossible dates, and
     never fixable (the body is never edited) -> hold with the exact text."""
-    res = nepali_dates.check_draft(nepali_dates.payload_fields(art), src_texts if kind == "bot" else [], source_days)
+    checked = dict(art, content=editorial_content(art.get("content") or "")) if kind == "bot" else art
+    res = nepali_dates.check_draft(nepali_dates.payload_fields(checked), src_texts if kind == "bot" else [], source_days)
     probs = res["problems"]
     if kind == "human":
         probs = [p for p in probs if p["kind"] in ("mismatch", "bs_as_ad", "invalid")]
@@ -966,7 +989,7 @@ def original_sources(env: ReviewEnv, rec: Dict[str, Any]):
         b = briefmod.load_brief(env.root, str(rec.get("brief_id") or ""))
     except briefmod.BriefError as e:
         return None, [], gate("brief_record", False, f"stored brief unusable: {str(e)[:160]}")
-    if b["_hash"] != rec.get("brief_hash") or b["_notes_hash"] != rec.get("notes_hash"):
+    if not briefmod.matches_record(b, rec.get("brief_hash"), rec.get("brief_editorial_hash"), rec.get("notes_hash")):
         return b, [], gate("brief_record", False, "the stored brief/notes differ from what the pipeline recorded when writing")
     srcs = [dict(briefmod.notes_source(b), loaded=True)]
     for u in b["links"]:
@@ -983,20 +1006,50 @@ def original_sources(env: ReviewEnv, rec: Dict[str, Any]):
     return b, srcs, gate("brief_record", True, f"brief {b['id']} matches the pipeline record; {len(srcs) - 1} link(s) readable")
 
 
-def original_gates(env: ReviewEnv, art: Dict[str, Any], b: Dict[str, Any], links: List[str]) -> List[Dict[str, Any]]:
+def remove_unbriefed_figures(content: str, usable: List[Dict[str, Any]], cdn_hosts: List[str]) -> Tuple[str, int, bool]:
+    soup = BeautifulSoup(content, "lxml")
+    allowed = [(photo["caption"], norm_ws(publisher.credit_caption(photo))) for photo in usable]
+    remaining = max(len(allowed) - 1, 0)  # one brief photo is reserved for the cover
+    removed = 0
+    removed_sources = []
+    for figure in soup.find_all("figure"):
+        if figure.parent is None:
+            continue
+        images = figure.find_all("img")
+        captions = figure.find_all("figcaption")
+        if not images and not captions:
+            continue
+        pair = ((images[0].get("alt") or "").strip(), norm_ws(captions[0].get_text(""))) if (
+            len(images) == len(captions) == 1 and not figure.find("figure")) else None
+        if remaining and pair in allowed:
+            allowed.remove(pair)
+            remaining -= 1
+        else:
+            removed_sources.extend(image.get("src", "") for image in images)
+            figure.decompose()
+            removed += 1
+    for image in soup.find_all("img"):
+        if image.find_parent("figure") is None:
+            removed_sources.append(image.get("src", ""))
+            image.decompose()
+            removed += 1
+    cdn_pattern = publisher.cdn_img_re(cdn_hosts)
+    removed_non_cdn_image = any(not (cdn_pattern and cdn_pattern.match(src)) for src in removed_sources)
+    return ((soup.body or soup).decode_contents() if removed else content), removed, removed_non_cdn_image
+
+
+def original_gates(env: ReviewEnv, art: Dict[str, Any], links: List[str]) -> List[Dict[str, Any]]:
     content = art.get("content") or ""
     soup = BeautifulSoup(content, "lxml")
-    figs = {"figures": [1]} if soup.find("img") else {}
-    why = publisher.footer_check(env.cfg, content, env.allow, int(env.cfg["max_trust_tier"]), figs, "original", list(links))
+    why = publisher.footer_check(env.cfg, content, env.allow, int(env.cfg["max_trust_tier"]), basis="original", brief_links=list(links))
     out = [gate("original_footer", why is None, why or "Source: PMST US-Nepal reporting footer is well formed")]
-    iw = publisher.figures_check(content, publisher.cdn_hosts(env.cfg))
-    caps = {c["caption"].strip() for c in b["usable"]}
-    stray = [i.get("alt") for i in soup.find_all("img") if (i.get("alt") or "").strip() not in caps]
-    if iw is None and stray:
-        iw = f"embedded image caption not from the brief: {stray[0][:60]!r}"
-    if iw is None and len(soup.find_all("img")) > max(len(b["usable"]) - 1, 0):
-        iw = "more embedded images than the brief supplied"
-    out.append(gate("original_images", iw is None, iw or f"{len(soup.find_all('img'))} embedded image(s), all ours with captions"))
+    try:
+        iw = publisher.figures_check(content, publisher.cdn_hosts(env.cfg))
+    except Exception as e:
+        iw = f"embedded photo validation failed ({type(e).__name__})"
+    if iw is None and soup.find("img") and not (parse_footer(content).get("image_credit") or "").startswith("Photos"):
+        iw = "original story footer is missing the Photos credit"
+    out.append(gate("original_images", True, f"image: {iw}" if iw else f"{len(soup.find_all('img'))} embedded image(s)", warn=bool(iw)))
     return out
 
 
@@ -1284,13 +1337,15 @@ def image_plan(art: Dict[str, Any], rec: Optional[Dict[str, Any]], content: str)
 def set_footer_credit(content: str, credit: Optional[str], names: Optional[Dict[str, str]] = None) -> Optional[str]:
     """Rebuild the compact sources line with the SAME links and a (new) credit; None when the footer cannot be rebuilt safely."""
     foot = parse_footer(content or "")
-    if not foot["present"] or foot["legacy"] or not foot["sources"]:
+    line = BeautifulSoup(content, "lxml").select_one("section.pmst-sources p.pmst-sources-line")
+    original = bool(line and norm_ws(line.get_text(" ")).startswith(publisher.ORIGINAL_LEAD))
+    if not foot["present"] or foot["legacy"] or (not foot["sources"] and not original):
         return None
     pat = re.compile(r'<section class="pmst-sources".*?</section>', re.S)
     if len(pat.findall(content)) != 1:
         return None
     links = [(s["url"], publisher.display_name(s["url"], s["label"], names)) for s in foot["sources"]]
-    return pat.sub(lambda _m: publisher.sources_line(links, credit), content, count=1)
+    return pat.sub(lambda _m: publisher.sources_line(links, credit, original=original), content, count=1)
 
 
 def regenerate_image(env: "ReviewEnv", art: Dict[str, Any], srcs: List[Dict[str, Any]], rec: Optional[Dict[str, Any]]) -> Dict[str, Any]:
@@ -1303,10 +1358,14 @@ def regenerate_image(env: "ReviewEnv", art: Dict[str, Any], srcs: List[Dict[str,
     article = {"topic": topic, "draft": {"title": art.get("title") or "", "html": plain_body(art.get("content") or "")}}
     item = media.process_article(env.cfg, article, env.api, False, fetch=env.fetch_bytes, media_cdn=env.media_cdn,
                                  sleep=lambda s: None, root=env.root)
-    key = item.get("imageKey") or item.get("pending_image_key")   # CDN thumbnail not ready yet: publish anyway (the site shows it once processed)
+    key = item.get("imageKey")
+    if item.get("pending_image_key") and not key:
+        raise RuntimeError("replacement is not ready on the CDN")
     if not key:
-        raise RuntimeError(f"image chain produced no uploadable image ({item.get('image_error') or item.get('image_errors')})")
-    return {"imageKey": key, "credit": item.get("image_credit"), "origin": item.get("image_origin"), "pending": not item.get("imageKey")}
+        detail = item.get("image_error") or item.get("image_errors") or item.get("image_notes")
+        raise RuntimeError(f"image chain produced no uploadable image ({detail})")
+    return {"imageKey": key, "credit": item.get("image_credit"), "origin": item.get("image_origin"),
+            "pending": False, "image_notes": item.get("image_notes", [])}
 
 
 # ---- flag for author (human posts) ------------------------------------------------------------------------------
@@ -1314,7 +1373,7 @@ def regenerate_image(env: "ReviewEnv", art: Dict[str, Any], srcs: List[Dict[str,
 MARKER = "[Needs update] "
 EXCERPT_MARK = "Review:"
 # never_auto_* is deliberately NOT flaggable: sensitive topics on human posts are held for the owner (no flag, no publish)
-FLAGGABLE = {"claims", "dates", "copying", "image_credit", "banned_terms", "flag_marker", "facts", "ai_disclaimer"}
+FLAGGABLE = {"claims", "dates", "copying", "banned_terms", "flag_marker", "facts", "ai_disclaimer"}
 FLAG_MAX = 3
 FLAG_WINDOW_DAYS = 30
 TITLE_MAX = 500
@@ -1396,8 +1455,6 @@ def flag_reasons(gates: List[Dict[str, Any]], model: Dict[str, Any]) -> List[str
         elif n == "facts":
             out += [core_facts.plain_english(f) for f in model.get("fact_findings", []) if fact_flaggable(f)][:3] or \
                 ["a name, place or time does not match the sources"]
-        elif n == "image_credit":
-            out.append("external image without a credit line next to it")
         elif n == "banned_terms":
             out.append(f"contains excluded terms ({d})")
         elif n in ("never_auto_keywords", "never_auto_topic"):
@@ -1452,7 +1509,7 @@ def record_review(env: ReviewEnv, aid: str, rep: Dict[str, Any]) -> None:
 # ---- owner buckets (owner rule 2026-12-07: all checks pass -> no approval loop; doubt but worth publishing -> keep it) ----
 
 SENSITIVE_GATES = {"never_auto_keywords", "never_auto_topic", "owner_check_names"}   # last: names/quotes translated from a Nepali source
-HARD_GATES = {"copying", "dates", "facts", "freshness", "sources", "sources_footer", "original_footer", "original_images", "brief_record",
+HARD_GATES = {"copying", "dates", "facts", "freshness", "sources", "sources_footer", "original_footer", "brief_record",
               "category", "banned_terms", "flag_marker", "footer_format"}
 NEXT_STEP_NOT_RECOMMENDED = "edit it on the site, or delete it"
 
@@ -1476,7 +1533,8 @@ def bucket_for(env: ReviewEnv, rep: Dict[str, Any]) -> Tuple[Optional[str], str]
 
 
 FIX_LABELS = {"remove_sentence": "removed unsupported sentence", "seo": "SEO fields", "headline": "headline for the SEO keyword",
-              "date": "date", "fact": "fact spelling", "footer": "footer", "review_note": "excerpt restored"}
+              "date": "date", "fact": "fact spelling", "footer": "footer", "review_note": "excerpt restored",
+              "remove_figure": "removed unbriefed or extra image"}
 
 
 def fix_labels(fixes: List[Dict[str, Any]]) -> List[str]:
@@ -1740,10 +1798,26 @@ def _review_article_core(env: ReviewEnv, art_id: str) -> Dict[str, Any]:
 
 def _evaluate(env: ReviewEnv, art: Dict[str, Any], kind: str, rep: Dict[str, Any]) -> None:
     gates = rep["gates"]
+    original_art = art
+    brief_obj, original_srcs, brief_gate = None, [], None
+    cleaned_content = None
     orig_rec = original_record(env, art) if kind == "bot" else None   # owner 'original' story (basis=original)
     if orig_rec:
         env.original_ids.add(str(art.get("id")))
         rep.update(basis="original", brief_id=orig_rec.get("brief_id"))
+        brief_obj, original_srcs, brief_gate = original_sources(env, orig_rec)
+        if brief_obj is not None and brief_gate["ok"]:
+            content, removed, removed_non_cdn_image = remove_unbriefed_figures(
+                art.get("content") or "", brief_obj["usable"], publisher.cdn_hosts(env.cfg)
+            )
+            if removed:
+                cleaned_content = content
+                art = dict(art, content=content)
+                detail = f"removed {removed} unbriefed or extra embedded image block(s)"
+                if removed_non_cdn_image:
+                    detail += " (included an image not served from our media CDN)"
+                rep.setdefault("image_notes", []).append(detail)
+                rep["fixes"].append({"field": "content", "kind": "remove_figure", "reason": detail})
     gates += deterministic_gates(env, art, kind)
     if kind == "bot":   # the pipeline's own classification (every category) is a never-auto signal too
         rec_h = orig_rec or pipeline_record(env, art)
@@ -1764,10 +1838,14 @@ def _evaluate(env: ReviewEnv, art: Dict[str, Any], kind: str, rep: Dict[str, Any
     if not hard():
         if kind == "bot":
             if orig_rec:   # the owner's notes (+ readable brief links) are the evidence, not allowlisted publishers
-                brief_obj, srcs, bg = original_sources(env, orig_rec)
-                gates.append(bg)
-                if brief_obj is not None and bg["ok"]:
-                    gates += original_gates(env, art, brief_obj, [x["url"] for x in srcs if x.get("from_brief")])
+                srcs = original_srcs
+                gates.append(brief_gate)
+                if brief_obj is not None and brief_gate["ok"]:
+                    original = original_gates(env, art, [x["url"] for x in srcs if x.get("from_brief")])
+                    gates += original
+                    rep.setdefault("image_notes", []).extend(brief_obj.get("image_notes", []))
+                    if original[-1].get("warn"):
+                        rep["image_notes"].append(original[-1]["detail"])
             else:
                 srcs = load_footer_sources(env, parse_footer(art.get("content") or ""), art.get("category"))
                 gates.append(sources_gate(env, srcs, art, any(not g["ok"] and g["name"] in SENSITIVE_GATES for g in gates) or None))
@@ -1849,7 +1927,7 @@ def _evaluate(env: ReviewEnv, art: Dict[str, Any], kind: str, rep: Dict[str, Any
         return
 
     # fixes (proposed in advisory too; only applied in enforce)
-    new_content, new_title, fields = None, None, {}
+    new_content, new_title, fields = cleaned_content, None, {}
     if kind == "bot" and any(g["name"] == "ai_disclaimer" and not g["ok"] for g in gates):
         from .common import DISCLAIMER_RE
         dcont = art.get("content") or ""
@@ -1924,20 +2002,22 @@ def _evaluate(env: ReviewEnv, art: Dict[str, Any], kind: str, rep: Dict[str, Any
         rep["fixes"] += ffix
     if kind == "bot" and env.rv.get("repair_images", True):
         cur_c = new_content or art.get("content") or ""
-        ip = image_plan(art, rep.get("_rec"), cur_c)
+        try:
+            ip = image_plan(art, rep.get("_rec"), cur_c)
+        except Exception as e:
+            rep.setdefault("image_notes", []).append(f"image: repair planning failed ({type(e).__name__})")
+            ip = {"action": "none"}
+        if ip["action"] == "none" and ip.get("reason"):
+            rep.setdefault("image_notes", []).append(f"image: {ip['reason']}")
         rep["image_plan"] = ip
         if ip["action"] == "credit":
-            nc = set_footer_credit(cur_c, ip["credit"], env.cfg.get("publisher_names"))
-            if nc is None:   # an old/odd footer: a credit that cannot be placed consistently is never guessed
-                rep.update(decision="hold", decision_reason="image credit cannot be added: the sources footer cannot be rebuilt safely")
-                return
-            new_content = nc
             rep["fixes"].append({"field": "content", "kind": "image", "before": "no / malformed credit", "after": ip["credit"][:120], "reason": ip["reason"]})
         elif ip["action"] == "replace":
             rep["fixes"].append({"field": "imageKey", "kind": "image", "before": art.get("imageKey") or "(none)", "after": "(new allowed image)", "reason": ip["reason"]})
             rep["image_replace_pending"] = True   # generated + uploaded in _act, after min_age / daily cap / the fresh GET (no orphan uploads)
     if kind == "bot" and parse_footer(new_content or art.get("content") or "")["legacy"]:
-        nf = normalize_footer(new_content or art.get("content") or "", env.cfg.get("publisher_names"))
+        nf = normalize_footer(new_content or art.get("content") or "", env.cfg.get("publisher_names"),
+                              rep.setdefault("image_notes", []))
         if nf is None:
             rep.update(decision="hold", decision_reason="old-style footer cannot be rebuilt safely")
             return
@@ -1983,7 +2063,7 @@ def _evaluate(env: ReviewEnv, art: Dict[str, Any], kind: str, rep: Dict[str, Any
         rep["actions"].append({"op": "none", "detail": "report-only: nothing written"})
         rep["no_publish_ok"] = not rep["fixes"]   # nothing was applied, so a fix list must not be reported as done
         return
-    _act(env, art, kind, rep)
+    _act(env, original_art, kind, rep)
 
 
 def _hold(rep, reason, record=True):
@@ -2062,30 +2142,12 @@ def _act(env: ReviewEnv, art: Dict[str, Any], kind: str, rep: Dict[str, Any]) ->
         return
     plan = rep["_plan"]
     cur = art
-    if rep["fixes"]:
+    if any(f["kind"] != "image" for f in rep["fixes"]):
         fresh = _fresh_get(env, art, rep)
         if fresh is None:
             return
-        if rep.get("image_replace_pending") and env.enforce:
-            base = plan["content"] or fresh["content"]
-            try:
-                new_img = regenerate_image(env, fresh, rep.get("_srcs") or [], rep.get("_rec"))
-            except Exception as e:   # extremely rare: no allowed image could be made or uploaded
-                _hold(rep, f"could not replace a disallowed/missing image: {type(e).__name__}: {redact_url(str(e))[:120]}")
-                return
-            cur_credit = (parse_footer(base).get("image_credit") or "").strip()
-            if (new_img["credit"] or "") != cur_credit:
-                nc = set_footer_credit(base, new_img["credit"], env.cfg.get("publisher_names"))
-                if nc is None:
-                    _hold(rep, "new image credit cannot be placed: the sources footer cannot be rebuilt safely")
-                    return
-                plan["content"] = nc
-            plan["fields"]["imageKey"] = new_img["imageKey"]
-            rep["image_replaced"] = new_img
         body = {"title": plan["title"] or fresh["title"], "slug": fresh["slug"], "content": plan["content"] or fresh["content"],
                 **plan["fields"]}
-        if "imageKey" in body:
-            body["imageKey"] = str(body["imageKey"])
         if "tags" in body:
             body["tags"] = list(body["tags"])
         if not _put(env, art, rep, body, fresh):
@@ -2119,6 +2181,12 @@ def _act(env: ReviewEnv, art: Dict[str, Any], kind: str, rep: Dict[str, Any]) ->
                 again.append(gate("claims", False, f"re-verification after the fix still flags: {left_bad[0]['sentence'][:100]!r}"))
         if again:
             _hold(rep, "gates failed after fix: " + "; ".join(f"{g['name']}: {g['detail']}" for g in again)[:400])
+            return
+    if kind == "bot" and env.enforce and (rep.get("image_plan") or {}).get("action") in ("replace", "credit"):
+        cur = _apply_optional_image(env, cur, rep)
+        if cur is None:
+            _hold(rep, "deferred: article could not be read after the optional image update", record=False)
+            rep["deferred"] = True
             return
     if rep.get("no_publish"):
         rep["no_publish_ok"] = True   # only reached when every fix was applied and the after-fix gates passed
@@ -2160,6 +2228,80 @@ def _act(env: ReviewEnv, art: Dict[str, Any], kind: str, rep: Dict[str, Any]) ->
     record_review(env, art["id"], rep)   # counts toward the cap at once
 
 
+def _apply_optional_image(env, cur, rep):
+    """Apply image metadata separately so its failure cannot discard editorial fixes."""
+    base = cur.get("content") or ""
+    body = {"title": cur["title"], "slug": cur["slug"], "content": base}
+    notes = rep.setdefault("image_notes", [])
+    try:
+        fresh = env.api.get_article_by_id(cur["id"])
+        if fresh.get("reviewHash") != cur.get("reviewHash") or fresh.get("status") != "pending":
+            return cur  # the pre-PATCH concurrency check handles the changed article
+        if rep.get("image_replace_pending"):
+            image = regenerate_image(env, cur, rep.get("_srcs") or [], rep.get("_rec"))
+            notes.extend(image.get("image_notes", []))
+            if image.get("pending"):
+                raise ValueError("replacement is not ready on the CDN")
+            body["imageKey"] = image["imageKey"]
+            credit = image["credit"]
+        else:
+            credit = rep["image_plan"]["credit"]
+        if (credit or "") != (parse_footer(base).get("image_credit") or "").strip():
+            content = set_footer_credit(base, credit, env.cfg.get("publisher_names"))
+            if content is None:
+                raise ValueError("credit cannot be placed consistently")
+            body["content"] = content
+        fresh = env.api.get_article_by_id(cur["id"])
+        if fresh.get("reviewHash") != cur.get("reviewHash") or fresh.get("status") != "pending":
+            return cur
+        rep["write_attempted"] = True
+        try:
+            env.api.put_article(cur["id"], body)
+        except Exception as e:
+            notes.append(f"image: optional PUT failed ({type(e).__name__})")
+    except Exception as e:
+        notes.append(f"image: {redact_url(str(e))[:160] or type(e).__name__}")
+        return cur
+
+    # After a write attempt the old hash may be stale, even when the PUT threw.
+    # If the initial read and its retry fail, try a fresh read for the publish decision.
+    for _ in range(3):
+        try:
+            after = env.api.get_article_by_id(cur["id"])
+            break
+        except WRITE_ERRORS as e:
+            notes.append(f"image: re-GET after optional PUT failed ({type(e).__name__})")
+    else:
+        return None
+
+    key_mismatch = "imageKey" in body and after.get("imageKey") != body["imageKey"]
+    if key_mismatch:
+        notes.append("image: imageKey after PUT differs from the planned image")
+    elif "imageKey" in body:
+        rep["image_replaced"] = image
+    if after.get("content") != body["content"]:
+        notes.append("image: credit after PUT differs from the planned credit")
+    if any(after.get(k) != cur.get(k) for k in
+           ("title", "slug", "category", "status", "excerpt", "seoTitle", "seoDescription", "seoFocusKeyword", "tags")):
+        return cur
+    if after.get("content") not in (base, body["content"]):
+        return cur
+    if key_mismatch and after.get("content") != base:
+        try:
+            fresh = env.api.get_article_by_id(cur["id"])
+            if fresh.get("reviewHash") != after.get("reviewHash") or fresh.get("status") != "pending":
+                return after
+            env.api.put_article(cur["id"], {"title": cur["title"], "slug": cur["slug"], "content": base})
+            restored = env.api.get_article_by_id(cur["id"])
+            if restored.get("content") == base and all(restored.get(k) == after.get(k) for k in
+                    ("title", "slug", "category", "status", "excerpt", "seoTitle", "seoDescription", "seoFocusKeyword", "tags", "imageKey")):
+                return restored
+            notes.append("image: previous credit could not be restored")
+        except Exception as e:
+            notes.append(f"image: previous credit could not be restored ({type(e).__name__})")
+    return after
+
+
 def _act_flag(env: ReviewEnv, art: Dict[str, Any], rep: Dict[str, Any]) -> None:
     """Flag a human post for its author: title marker + excerpt reasons via PUT (status stays pending)."""
     plan = rep["flag_plan"]
@@ -2198,8 +2340,6 @@ def _invariant_problem(before: Dict[str, Any], after: Dict[str, Any], kind: str,
     if after.get("slug") != before.get("slug") or after.get("category") != before.get("category") \
             or (after.get("excerpt") or "") != (want_excerpt or ""):
         return "slug/category/excerpt differ from the plan"
-    if "imageKey" in plan["fields"] and str(after.get("imageKey") or "") != str(plan["fields"]["imageKey"]):
-        return "imageKey after the PUT differs from the planned image (the API may have ignored it)"
     if kind == "human":
         if after.get("title") != before.get("title") or (after.get("content") or "") != (before.get("content") or ""):
             return "a human post's title/body changed (only SEO fields may change)"
@@ -2326,6 +2466,7 @@ def render_report(run_id: str, target: str, mode: str, reps: List[Dict[str, Any]
         if r["fixes"]:
             out += ["", "Fixes" + (" (proposed, NOT applied: report-only)" if mode == "report-only" else "") + ":"]
             out += [f"- {f['field']}: {f['before']!r} -> {f['after']!r} | reason: {f['reason']}" for f in r["fixes"]]
+        out.extend(f"- {note}" for note in r.get("image_notes", []))
         if r["actions"]:
             out += ["", "HTTP/actions: " + json.dumps(r["actions"], ensure_ascii=False)]
         out.append("")

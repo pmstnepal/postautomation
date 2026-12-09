@@ -168,7 +168,14 @@ def normalize(cfg: Dict[str, Any]) -> Dict[str, Any]:
             if isinstance(cfg.get(parent), dict):
                 fix(cfg[parent], child, k)
         else:
-            fix(cfg, k, k)
+            try:
+                fix(cfg, k, k)
+            except (ConfigError, ValueError, OverflowError):
+                if not (k.startswith(("image_", "codex_")) or k in
+                        ("promo_images", "handout_images", "theme_graphics", "openverse")):
+                    raise
+                cfg.setdefault("_image_config_notes", []).append(f"image: invalid {k}; image selection disabled")
+                cfg["image_policy"] = "none"
     return cfg
 
 
@@ -176,9 +183,11 @@ def validate(cfg: Dict[str, Any]) -> None:
     if cfg["approval_mode"] not in ("manual", "auto"):
         raise ConfigError("approval_mode must be 'manual' or 'auto'")
     if cfg["image_policy"] not in ("licensed_or_card", "none"):
-        raise ConfigError("image_policy must be 'licensed_or_card' or 'none'")
+        cfg.setdefault("_image_config_notes", []).append("image: invalid image_policy; image selection disabled")
+        cfg["image_policy"] = "none"
     if cfg["media_layout"] not in ("none", "branded"):
-        raise ConfigError("media_layout must be 'none' or 'branded'")
+        cfg.setdefault("_image_config_notes", []).append("image: invalid media_layout; using the default layout")
+        cfg["media_layout"] = "none"
     langs = cfg["languages"]
     if not isinstance(langs, list) or not langs or any(l not in ("en", "ne") for l in langs):
         raise ConfigError("languages must be a non-empty list of 'en'/'ne'")

@@ -237,9 +237,10 @@ def generate(cfg: Dict[str, Any], folder: Path, filename: str, prompt: str, runn
     """One Codex call in a FRESH EMPTY work folder (under image_review_dir/_work/<uuid>); the PNG must be created by THIS call (mtime >= call start, file did
     not exist before) and is then validated and copied to the review `folder`. Never raises. -> {status, reason, seconds, path, image}."""
     t0 = time.monotonic()
-    res: Dict[str, Any] = {"status": "failed", "reason": "", "seconds": 0.0, "path": str(folder / filename), "image": None}
+    res: Dict[str, Any] = {"status": "failed", "reason": "", "seconds": 0.0, "path": None, "image": None}
     work: Optional[Path] = None
     try:
+        res["path"] = str(folder / filename)
         exe = find_codex()
         if not exe:
             res["reason"] = "codex CLI not found"
@@ -293,7 +294,10 @@ def generate(cfg: Dict[str, Any], folder: Path, filename: str, prompt: str, runn
     finally:
         res["seconds"] = round(time.monotonic() - t0, 1)
         if work is not None and "timeout" not in res["reason"]:
-            shutil.rmtree(work, ignore_errors=True)       # the private work folder; after a timeout it is left alone (a killed child may still hold it)
+            try:
+                shutil.rmtree(work, ignore_errors=True)
+            except Exception as e:
+                log.info("Codex work folder cleanup skipped: %s", type(e).__name__)
 
 
 class Budget:

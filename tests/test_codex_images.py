@@ -129,6 +129,22 @@ def test_hard_news_gets_no_b_but_a_is_still_made_and_never_uploaded(tmp_path, mo
     assert "hard news" in item["codex"]["B"]["reason"]
 
 
+@pytest.mark.parametrize("step", ["enabled", "post_folder", "clear_review_outputs", "generate"])
+def test_codex_exceptions_leave_a_note_and_use_the_next_image(monkeypatch, tmp_path, step):
+    cfg = cfgmod.load_config(None, {}, env={})
+    cfg.update(codex_images=True, image_review_dir=str(tmp_path), codex_images_in_dry_run=True)
+    monkeypatch.setattr(media.source_images, "find", lambda *args: None)
+    monkeypatch.setattr(media, "build_pool", lambda *args: [])
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("mock image failure")
+
+    monkeypatch.setattr(codex_images, step, fail)
+    item = media.process_article(cfg, article(mk_topic()), dry_run=True)
+    assert item["image_source"] in ("card", "theme")
+    assert any(note.startswith("image: Codex") for note in item["image_notes"])
+
+
 def test_b_prompt_never_names_a_person_and_has_the_rules():
     t = {"topic": "Singer Anju Panta releases new song for Tihar", "search_query": "Anju Panta song", "category": "entertainment"}
     p = codex_images.build_prompts(t, None, False)

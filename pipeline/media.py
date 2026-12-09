@@ -496,6 +496,7 @@ def process_brief_images(cfg, article, brief, api, dry_run, fetch, media_cdn, sl
         except Exception as e:   # one bad photo never fails the article
             log.warning("brief image %s skipped: %s", im["file"], e)
             result.setdefault("image_errors", []).append(f"{im['file']}: {e}")
+            result.setdefault("image_notes", []).append(f"image: brief photo {im['file']} skipped ({type(e).__name__})")
             continue
         label = briefmod.credit_label(im["credit"])
         if i == 0:
@@ -504,12 +505,14 @@ def process_brief_images(cfg, article, brief, api, dry_run, fetch, media_cdn, sl
                 labels.append(label)
             else:
                 result.update(image_source="image_pending", pending_image_key=key)
+                result.setdefault("image_notes", []).append(f"image: brief photo {im['file']} is not ready on the CDN")
         elif ready:
             figures.append({"src": f"{cdn}/{key}/card.webp", "caption": im["caption"], "credit": im["credit"],
                             "file": im["file"]})
             labels.append(label)
         else:
             result.setdefault("image_errors", []).append(f"{im['file']}: not ready on the CDN, not embedded")
+            result.setdefault("image_notes", []).append(f"image: brief photo {im['file']} is not ready on the CDN")
     if dry_run or api is None:
         result["upload"] = "skipped (dry run)"
     result.update(figures=figures, image_credit=briefmod.credits_text(labels, plural=original),
@@ -536,17 +539,21 @@ def process_article(cfg: Dict[str, Any], article: Dict[str, Any], api=None, dry_
 
     except Exception as e:
         log.warning("youtube embed skipped for %r: %s", topic["topic"], e)
-    if cfg["image_policy"] == "none":
+    notes = result["image_notes"] = list(cfg.get("_image_config_notes") or [])
+    if cfg.get("image_policy") == "none":
         return result
     if topic.get("brief") and root is not None:
         try:
             from . import brief as briefmod
             b = briefmod.load_for_topic(root, topic)
+            notes.extend(b.get("image_notes", []))
             if process_brief_images(cfg, article, b, api, dry_run, fetch, media_cdn, sleep, clock, result):
-                return result
+                if result.get("image_source") == "brief" or result.get("figures"):
+                    return result
         except Exception as e:   # unreadable/changed brief: fall back to the licensed chain
             log.warning("brief images unavailable for %r: %s", topic["topic"], e)
-            result["image_error"] = f"brief images: {e}"
+            notes.append(f"image: brief images unavailable ({type(e).__name__})")
+            result.update(imageKey=None, figures=[], image_credit=None, image_source="none")
     try:
         from . import core_facts
         draft = article["draft"]
@@ -555,49 +562,59 @@ def process_article(cfg: Dict[str, Any], article: Dict[str, Any], api=None, dry_
         base = {"headline": str(draft.get("title") or topic["topic"]), "category": topic.get("category", "")}
         origin, cand, img, layout, data_ = "card", {"credit": None, "page_url": None}, None, "default", dict(base)
         # 1. trailer / song / release topics: the OFFICIAL YouTube thumbnail of the official-channel video (maxresdefault, then hqdefault)
-        if yt and not hard and source_images.is_release_topic(topic):
+        try:
+            release = yt and not hard and source_images.is_release_topic(topic)
+        except Exception as e:
+            notes.append(f"image: YouTube thumbnail selection failed ({type(e).__name__})")
+            release = False
+        if release:
             for variant in ("maxresdefault", "hqdefault"):
-                info = {"image_url": f"https://i.ytimg.com/vi/{yt['videoId']}/{variant}.jpg", "ua": None, "origin": "youtube"}
-                im = _load(fetch, info)
-                if im is not None:
-                    layout, data_ = "photo", {"photo": im, "credit": f"Image: {yt.get('channel') or 'official channel'} / YouTube"}
-                    origin, cand = "youtube", {"credit": data_["credit"], "page_url": yt.get("url")}
-                    break
+                try:
+                    info = {"image_url": f"https://i.ytimg.com/vi/{yt['videoId']}/{variant}.jpg", "ua": None, "origin": "youtube"}
+                    im = _load(fetch, info)
+                    if im is not None:
+                        layout, data_ = "photo", {"photo": im, "credit": f"Image: {yt.get('channel') or 'official channel'} / YouTube"}
+                        origin, cand = "youtube", {"credit": data_["credit"], "page_url": yt.get("url")}
+                        break
+                except Exception as e:
+                    notes.append(f"image: YouTube thumbnail failed ({type(e).__name__})")
         # 2. every other post: the SOURCE article's main image (og / twitter / first large in-article image), any publisher; re-hosted, credited
         if layout == "default":
             try:
-                si = source_images.find(cfg, topic, fetch, MAX_FETCH_BYTES, result.setdefault("image_notes", []))
+                si = source_images.find(cfg, topic, fetch, MAX_FETCH_BYTES, notes)
+                if si:
+                    cand = {"credit": si["credit"], "page_url": si["page_url"]}
+                    layout, data_ = "photo", {"photo": si["image"], "credit": si["credit"]}
+                    origin = "source_image"
             except Exception as e:
-                log.warning("source image skipped for %r: %s", topic["topic"], e)
-                si = None
-            if si:
-                layout, data_ = "photo", {"photo": si["image"], "credit": si["credit"]}
-                origin, cand = "source_image", {"credit": si["credit"], "page_url": si["page_url"]}
+                notes.append(f"image: source image unavailable ({type(e).__name__})")
         # 1c. CODEX ILLUSTRATION (B, publishable): entertainment / sports / soft news only, never hard news; any failure -> next step
         cx_prompts: Dict[str, str] = {}
         cx_info: Dict[str, Any] = {"status": "skipped", "reason": "", "seconds": 0.0, "paths": {}}
-        cx_on, cx_why = codex_images.enabled(cfg, dry_run)
-        cx_folder = codex_images.post_folder(cfg, topic) if cx_on else None
-        if cx_folder is not None:
-            codex_images.clear_review_outputs(cx_folder)
-        cx_slot = False
-        if cx_on:
-            try:
+        cx_folder = None
+        try:
+            cx_on, cx_why = codex_images.enabled(cfg, dry_run)
+            if cx_on:
+                cx_folder = codex_images.post_folder(cfg, topic)
+                codex_images.clear_review_outputs(cx_folder)
                 cx_prompts = codex_images.build_prompts(topic, corpus, hard)
-                cx_slot = codex_images.Budget.take(cfg)
-                if not cx_slot:
+                if not codex_images.Budget.take(cfg):
                     cx_on, cx_why = False, f"codex_max_posts_per_run ({cfg.get('codex_max_posts_per_run', 4)}) reached"
+        except Exception as e:
+            cx_on, cx_why = False, f"Codex setup failed ({type(e).__name__})"
+            notes.append(f"image: {cx_why}")
+        if cx_on and layout == "default" and not hard:
+            try:
+                rb = codex_images.generate(cfg, cx_folder, "B-policy.png", cx_prompts["B"])
             except Exception as e:
-                cx_on, cx_why = False, f"prompt error: {e}"
-        if cx_on and img is None and layout == "default" and not hard:
-            rb = codex_images.generate(cfg, cx_folder, "B-policy.png", cx_prompts["B"])
+                rb = {"status": "failed", "reason": type(e).__name__, "seconds": 0.0, "path": None}
             cx_info.update(B={k: rb[k] for k in ("status", "reason", "seconds", "path")})
             if rb["status"] == "ok":
                 layout, data_ = "illustration", {"photo": rb["image"], "credit": codex_images.CREDIT}
                 origin, cand = codex_images.ORIGIN, {"credit": codex_images.CREDIT, "page_url": None}
                 cx_info["paths"]["B"] = rb["path"]
             else:
-                result.setdefault("image_notes", []).append(f"codex illustration: {rb['reason']}")
+                result.setdefault("image_notes", []).append(f"image: Codex illustration: {rb['reason']}")
         elif cx_on and hard:
             cx_info["B"] = {"status": "skipped", "reason": "hard news keeps the code-drawn theme graphic"}
         elif not cx_on:
@@ -605,7 +622,11 @@ def process_article(cfg: Dict[str, Any], article: Dict[str, Any], api=None, dry_
         # 2. COLLAGE (2-4 allowed images) or a SINGLE licensed photo with a source strip; never agency/staff photos
         if img is None and layout == "default" and cfg.get("image_policy") != "none":
             img_notes: List[str] = []
-            pool = build_pool(cfg, topic, fetch, hard, yt, 4, img_notes)
+            try:
+                pool = build_pool(cfg, topic, fetch, hard, yt, 4, img_notes)
+            except Exception as e:
+                notes.append(f"image: licensed photo lookup failed ({type(e).__name__})")
+                pool = []
             result.setdefault("image_notes", []).extend(img_notes[:8])
             if len(pool) >= 2:
                 caption = "Images: " + "; ".join(p["short"] for p in pool)
@@ -620,7 +641,11 @@ def process_article(cfg: Dict[str, Any], article: Dict[str, Any], api=None, dry_
                 origin, cand = p["origin"], {"credit": credit_, "page_url": p["page_url"]}
         # 3. last resort: a designed card from VERIFIED facts (big number / quote / scoreline) or the headline card
         if img is None and layout == "default":
-            layout, data_ = cards.pick_layout(cfg, topic, draft, corpus, hard)
+            try:
+                layout, data_ = cards.pick_layout(cfg, topic, draft, corpus, hard)
+            except Exception as e:
+                notes.append(f"image: story card selection failed ({type(e).__name__})")
+                layout, data_ = "default", dict(base)
             origin, cand = "card", {"credit": None, "page_url": None}
             if layout == "default" and cfg.get("theme_graphics", True):
                 # 4. CODE-DRAWN THEME GRAPHIC (owner 2026-12-08): icons + subject name from verified facts; the plain headline card only if this fails
@@ -633,17 +658,29 @@ def process_article(cfg: Dict[str, Any], article: Dict[str, Any], api=None, dry_
                     result.setdefault("image_notes", []).append(f"theme graphic: {tkey} icons {icons}")
                 except Exception as e:
                     log.warning("theme graphic failed for %r: %s", topic["topic"], e)
+                    notes.append(f"image: theme graphic failed ({type(e).__name__})")
                     layout, data_ = "default", dict(base)
         if img is None:   # designed card (layouts above, or the default headline card): render both variants
             data_ = dict(base, **data_)            # headline + credit always reach the layout (the band was empty when a branch forgot them)
-            variants = cards.render_variants(layout, data_)
+            try:
+                variants = cards.render_variants(layout, data_)
+            except Exception as e:
+                if layout == "default":
+                    raise
+                notes.append(f"image: {layout} rendering failed ({type(e).__name__}); using headline card")
+                layout, data_ = "default", dict(base)
+                origin, cand = "card", {"credit": None, "page_url": None}
+                variants = cards.render_variants(layout, data_)
             img = variants["square"]
             result["card_layout"] = layout
             if out_dir is not None:
-                out_dir.mkdir(parents=True, exist_ok=True)
-                stem = re.sub(r"[^a-z0-9]+", "-", str(topic["topic"]).lower())[:50] or "card"
-                for variant in variants.values():
-                    variant.save(out_dir / f"{stem}-{variant.width}x{variant.height}.png")
+                try:
+                    out_dir.mkdir(parents=True, exist_ok=True)
+                    stem = re.sub(r"[^a-z0-9]+", "-", str(topic["topic"]).lower())[:50] or "card"
+                    for variant in variants.values():
+                        variant.save(out_dir / f"{stem}-{variant.width}x{variant.height}.png")
+                except Exception as e:
+                    notes.append(f"image: preview could not be saved ({type(e).__name__})")
         if cx_on and cx_folder is not None:   # A: creative image, saved for the owner's review ONLY (never uploaded / published)
             try:
                 if codex_images.skip_a_same_as_b(topic, corpus, hard):
@@ -658,15 +695,27 @@ def process_article(cfg: Dict[str, Any], article: Dict[str, Any], api=None, dry_
                     img_final.save(cx_folder / "B-final.png")
                     cx_info["paths"]["B-final"] = str(cx_folder / "B-final.png")
             except Exception as e:
-                log.warning("codex review files skipped for %r: %s", topic["topic"], e)
+                notes.append(f"image: Codex review files skipped ({type(e).__name__})")
             if all(v.get("status") != "ok" for v in (cx_info.get("A") or {}, cx_info.get("B") or {})):
                 cx_info["status"] = "failed" if any(v.get("status") == "failed" for v in (cx_info.get("A") or {}, cx_info.get("B") or {})) else "skipped"
             else:
                 cx_info["status"] = "ok"
-            codex_images.write_prompts_md(cx_folder, cx_prompts, "B-final.png" if origin == codex_images.ORIGIN else origin, origin, cand["credit"], cx_info)
+            try:
+                codex_images.write_prompts_md(cx_folder, cx_prompts, "B-final.png" if origin == codex_images.ORIGIN else origin, origin, cand["credit"], cx_info)
+            except Exception as e:
+                notes.append(f"image: Codex prompt report could not be saved ({type(e).__name__})")
         result["codex"] = cx_info
         credit = cand["credit"]
-        data, ctype, ext = prepare_upload(img, default_fmt="PNG" if origin in ("card", "theme") else "JPEG")
+        try:
+            data, ctype, ext = prepare_upload(img, default_fmt="PNG" if origin in ("card", "theme") else "JPEG")
+        except Exception as e:
+            if layout == "default":
+                raise
+            notes.append(f"image: {origin} encoding failed ({type(e).__name__}); using headline card")
+            img = cards.render("default", base, cards.SQUARE)
+            origin, cand, credit = "card", {"page_url": None}, None
+            result["card_layout"] = "default"
+            data, ctype, ext = prepare_upload(img, default_fmt="PNG")
         result.update(image_origin=origin, content_type=ctype, bytes=len(data))
         if dry_run or api is None:
             result.update(image_source=origin, image_credit=credit, image_source_url=cand["page_url"],
@@ -682,9 +731,11 @@ def process_article(cfg: Dict[str, Any], article: Dict[str, Any], api=None, dry_
         else:  # never post a key that does not resolve yet; also no credit for an image that is not shown
             log.warning("image for %r not ready on the CDN; posting without image (%s)", topic["topic"], image_key)
             result.update(image_source="image_pending", pending_image_key=image_key)
+            notes.append("image: upload is not ready on the CDN; posting without a featured image")
     except Exception as e:  # the image is optional; never fail the article for it
         log.warning("image skipped for %r: %s", topic["topic"], e)
         result["image_error"] = str(e)
+        notes.append(f"image: {type(e).__name__}; posting without a featured image")
     return result
 
 

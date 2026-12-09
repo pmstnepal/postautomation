@@ -151,11 +151,17 @@ def write_summary(ctx, llm, exit_code: int, target: Optional[str] = None, flow_r
             return {}
     scout, gather, write = load("scout"), load("gather"), load("write")
     media_items, publish = load("media").get("items", []), load("publish")
-    images = [{"topic": m.get("topic"), "image_source": m.get("image_source", "none"), "image_origin": m.get("image_origin"),
-               "image_credit": m.get("image_credit"), "reasons": (m.get("image_notes") or [])[:12], "codex": m.get("codex")} for m in media_items]
+    results = {r["topic"]: r for r in publish.get("results", [])}
+    images = []
+    for item in media_items:
+        post = results.get(item["topic"], {})
+        images.append({"topic": item["topic"], "image_source": post.get("image_source", item.get("image_source", "none")),
+                       "image_origin": item.get("image_origin"), "image_credit": post.get("image_credit", item.get("image_credit")),
+                       "reasons": post.get("image_notes", item.get("image_notes") or []), "codex": item.get("codex")})
     doc = {"run_id": ctx.run_id, "target": target, "exit_code": exit_code, "dry_run": ctx.dry_run,
            "spent_usd": round(llm.spent, 6),
-           "posted": [{"id": r.get("id"), "slug": r.get("slug"), "status": r.get("status")}
+           "posted": [{"id": r.get("id"), "slug": r.get("slug"), "status": r.get("status"),
+                       "image_notes": r.get("image_notes", [])}
                       for r in publish.get("results", []) if r.get("result") == "posted"],
            "images": images, "image_pending": sum(1 for i in images if i["image_source"] == "image_pending"),
            "resolve_stats": gather.get("resolve_stats"),
@@ -174,7 +180,8 @@ def write_summary(ctx, llm, exit_code: int, target: Optional[str] = None, flow_r
            "articles_written": len(write.get("articles", [])), "write_failures": write.get("failures", [])}
     bm = next((t.get("brief") for t in gather.get("topics", []) if t.get("brief")), None) or         next((t.get("brief") for t in scout.get("topics", []) if t.get("brief")), None) or (briefmod.meta(brief) if brief else None)
     if bm:
-        doc.update(brief_id=bm.get("id"), basis=bm.get("basis"), brief_hash=bm.get("hash"), notes_hash=bm.get("notes_hash"))
+        doc.update(brief_id=bm.get("id"), basis=bm.get("basis"), brief_hash=bm.get("hash"), notes_hash=bm.get("notes_hash"),
+                   brief_editorial_hash=bm.get("editorial_hash"))
     doc["fact_findings"] = [{"topic": a["topic"]["topic"], "findings": (a.get("verification") or {}).get("fact_findings", []),
                              "removed_unsupported": (a.get("verification") or {}).get("removed_unsupported", [])}
                             for a in write.get("articles", []) if (a.get("verification") or {}).get("fact_findings")

@@ -163,14 +163,36 @@ def test_bot_with_an_agency_credited_image_is_kept_and_published(tmp_path, monke
 
 
 @pytest.mark.real_images
-def test_bot_without_image_gets_a_card_and_failure_to_make_one_is_the_only_hold(tmp_path, monkeypatch):
+@pytest.mark.parametrize("failure", ["cdn", "upload", "render", "credit"])
+def test_bot_publishes_when_replacement_fails(tmp_path, monkeypatch, failure):
     cfg = cfgmod.load_config(None, {})
     cfg["review"]["min_age_minutes"] = 0
     tr.seed_pipeline(tmp_path, "quake-b1")
     env, api = tr.make_env(cfg, tmp_path, [tr.bot_article()], tr.bot_llm(*tr.ALL_OK), enforce=True)
-    monkeypatch.setattr(rv, "regenerate_image", lambda *a, **k: {"imageKey": "media/u/card", "credit": None, "origin": "card", "pending": True})
+    def regenerate(*args, **kwargs):
+        if failure in ("upload", "render"):
+            raise RuntimeError(f"{failure} failed")
+        return {"imageKey": "media/u/card", "credit": "Photo: Source", "origin": "card",
+                "pending": failure == "cdn"}
+
+    monkeypatch.setattr(rv, "regenerate_image", regenerate)
+    if failure == "credit":
+        monkeypatch.setattr(rv, "set_footer_credit", lambda *args, **kwargs: None)
     r = rv.review_article(env, "b1")
-    assert r["published"] is True and api.arts["b1"]["imageKey"] == "media/u/card"   # CDN thumbnail not ready: still published
+    assert r["published"] is True and api.arts["b1"]["imageKey"] is None
+    assert any(note.startswith("image: ") for note in r["image_notes"])
+
+
+@pytest.mark.real_images
+def test_bot_publishes_with_current_image_when_credit_repair_fails(tmp_path, monkeypatch):
+    art = tr.bot_article(imageKey="media/u/old")
+    env, api = _plan_env(tmp_path, art, monkeypatch)
+    monkeypatch.setattr(rv, "image_plan", lambda *args: {
+        "action": "credit", "credit": "Photo: Owner", "reason": "missing credit"})
+    monkeypatch.setattr(rv, "set_footer_credit", lambda *args: None)
+    rep = rv.review_article(env, "b1")
+    assert rep["published"] and api.arts["b1"]["imageKey"] == "media/u/old"
+    assert any("credit cannot be placed" in note for note in rep["image_notes"])
 
 
 @pytest.mark.real_images
@@ -291,7 +313,7 @@ def test_replacement_is_generated_only_after_age_gate_and_verified_after_put(tmp
     monkeypatch.setattr(rv, "regenerate_image", lambda *a, **k: calls.append(1) or {"imageKey": "media/u/n", "credit": None, "origin": "card", "pending": False})
     r = rv.review_article(env, "b1")
     assert r.get("deferred") and not calls                                   # no orphan upload on a deferred review
-    # the API ignoring imageKey on PUT -> hold
+    # The API can ignore the optional image while accepting the article.
     art2 = tr.bot_article("b2", slug="quake-b2")
     cfg["review"]["min_age_minutes"] = 0
     tr.seed_pipeline(tmp_path, art2["slug"])
@@ -299,7 +321,8 @@ def test_replacement_is_generated_only_after_age_gate_and_verified_after_put(tmp
     orig = api2.put_article
     api2.put_article = lambda i, body: orig(i, {k: v for k, v in body.items() if k != "imageKey"})
     r2 = rv.review_article(env2, "b2")
-    assert not r2.get("published") and "imageKey" in r2["decision_reason"], r2["decision_reason"]
+    assert r2["published"] and api2.arts["b2"]["imageKey"] is None
+    assert any("imageKey after PUT" in note for note in r2["image_notes"])
 
 
 # ---- photo suitability (run 20261208T153121Z: a "HASHISH GANJA SHOP" street scene on a government summit post) ------------------------------

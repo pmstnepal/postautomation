@@ -227,6 +227,7 @@ def test_poll_timeout_posts_without_image_and_marks_pending():
         raise OSError("404")
     item = media.process_article(_cfg_card_only(), article(), api, False, fetch, "https://cdn.example", clk.sleep, clk.now)
     assert item["imageKey"] is None and item["image_source"] == "image_pending" and item["image_credit"] is None
+    assert any("not ready on the CDN" in note for note in item["image_notes"])
     assert clk.t <= 90 and len(calls) >= 15
     payload = publisher.build_payload(cfg(), article(), item, "pending")
     assert "imageKey" not in payload
@@ -370,10 +371,12 @@ def test_policy_none_does_nothing():
 def test_summary_has_target_posted_and_image_sources(tmp_path):
     ctx = RunContext("s1", cfg(), tmp_path)
     ctx.write("media", {"items": [{"topic": "T1", "image_source": "commons"}, {"topic": "T2", "image_source": "image_pending"}]})
-    ctx.write("publish", {"results": [{"topic": "T1", "result": "posted", "slug": "s-1", "id": 7, "status": "pending"},
+    ctx.write("publish", {"results": [{"topic": "T1", "result": "posted", "slug": "s-1", "id": 7, "status": "pending",
+                                       "image_notes": ["image: first choice failed"]},
                                       {"topic": "T2", "result": "duplicate", "slug": "s-2"}]})
     runmod.write_summary(ctx, SimpleNamespace(spent=0.25), 0, "prod")
     doc = json.loads((ctx.run_dir / "summary.json").read_text())
     assert doc["target"] == "prod" and doc["spent_usd"] == 0.25
-    assert doc["posted"] == [{"id": 7, "slug": "s-1", "status": "pending"}]
+    assert doc["posted"] == [{"id": 7, "slug": "s-1", "status": "pending", "image_notes": ["image: first choice failed"]}]
+    assert doc["images"][0]["reasons"] == ["image: first choice failed"]
     assert [i["image_source"] for i in doc["images"]] == ["commons", "image_pending"] and doc["image_pending"] == 1
