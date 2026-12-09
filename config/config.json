@@ -1,0 +1,13 @@
+{
+    "run_frequency_minutes": 60,
+    "max_news_articles": 5,
+    "max_videos": 5,
+    "velocity_threshold": 100,
+    "ai_image_generation": true,
+    "enable_video_processing": true,
+    "cognito_pool_id": "your-pool-id",
+    "cognito_client_id": "your-client-id",
+    "api_base_url": "https://your-api-domain.com",
+    "openai_api_key": "your-openai-key",
+    "youtube_api_key": "your-youtube-key"
+}

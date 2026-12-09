@@ -1,0 +1,18 @@
+{
+ "results": [
+  {
+   "topic": "Nepali Films Pulled From Theaters Amid Show Disputes",
+   "quality_score": 78.2,
+   "claims_verified": false,
+   "flags": [
+    "Little relevance to Nepali diaspora in the US; no immigration or US angle",
+    "Film-industry dispute is niche for the 25-45 diaspora audience",
+    "Some contested statements (e.g., 'Most accusations target QFX') are stated as fact rather than attributed",
+    "Body's 'underlying reality' framing presents producers' weak business as near-fact",
+    "unclaimed facts in article body: name Shree Bukuro'",
+    "facts: name 'QFX General Manager Tripti Giri' in content is not in the sources",
+    "single-source post: every number/name must be in the claims (unclaimed: name Shree Bukuro')"
+   ]
+  }
+ ]
+}

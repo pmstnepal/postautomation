@@ -1,0 +1,311 @@
+# Default campaign variables. Layering: this file -> profiles/<name>.yaml (--profile)
+# -> PMST_<KEY> env -> --set key=value (highest). Resolved config is saved to runs/<id>/config.json.
+target_audience: "Nepali diaspora in the US, 25-45"
+focus_target: "community, immigration, culture, entertainment"
+regions: [US, NP]            # geo codes for Google Trends / YouTube
+languages: [en]              # en | ne ; the writer uses languages[0]
+# Must match the site's category values: Spotlight tabs filter on these exact slugs (frontend
+# shared/utils/category.ts). The scout drops topics whose category is not in this list.
+categories: [nepal-news, entertainment, sports]
+# Owner decision 2026-12-06: search Google News in every listed edition (gl:lang), merged per keyword.
+google_news_editions: [US:en, NP:en]
+# The first 6 entries are also the Google News search terms (each searched in every edition above);
+# the whole list filters Google Trends items. Owner decision 2026-12-06: broadened from Nepal/Nepali
+# after dry run 20261206T202216Z found no topic with 2 independent trusted sources.
+include_keywords: ["Nepal", "Nepali", "Nepal cricket", "Kathmandu", "Nepali community", "Nepali film"]
+exclude_keywords: ["obituary", "crime scene", "nsfw"]
+# Footer display names (domain -> publisher name; longest matching host wins). Fallback = the RSS/site name, never a bare domain.
+publisher_names:
+  kathmandupost.com: "The Kathmandu Post"
+  thehimalayantimes.com: "The Himalayan Times"
+  english.nepalnews.com: "Nepal News"
+  nepalnews.com: "Nepal News"
+  myrepublica.nagariknetwork.com: "MyRepublica"
+  reuters.com: "Reuters"
+  apnews.com: "AP"
+  bbc.com: "BBC"
+  english.onlinekhabar.com: "Onlinekhabar English"
+  risingnepaldaily.com: "The Rising Nepal"
+  washingtonpost.com: "The Washington Post"
+  abcnews.go.com: "ABC News"
+  abcnews.com: "ABC News"
+  thecanadianpressnews.ca: "The Canadian Press"
+  theguardian.com: "The Guardian"
+  aljazeera.com: "Al Jazeera"
+  nzherald.co.nz: "NZ Herald"
+  english.ratopati.com: "Ratopati English"
+  nepalitimes.com: "Nepali Times"
+  nepallivetoday.com: "Nepal Live Today"
+  thuloparda.com: "Thuloparda"
+  artistkhabar.com: "Artist Khabar"
+  abfilmy.com: "AB Filmy"
+  cinepati.com: "Cinepati"
+  lensnepal.com: "Lens Nepal"
+  thefilmnepal.com: "The Film Nepal"
+  thecinemanepal.com: "The Cinema Nepal"
+  nepalfilminsider.com: "Nepal Film Insider"
+  filmykhabar.com: "FilmyKhabar"
+  cinepatra.com: "Cinepatra"
+  merofilm.com: "Mero Film"
+  cinemaghar.com: "Cinemaghar"
+  khabarhub.com: "Khabarhub"
+  himalpress.com: "Himal Press"
+  nepalsamaya.com: "Nepal Samaya"
+  annapurnapost.com: "Annapurna Post"
+  gorkhapatraonline.com: "Gorkhapatra"
+  nepalpress.com: "Nepal Press"
+# domain -> trust tier (1 best). The ONLY trust source for the pipeline (owner decision 2026-12-06):
+# config/sources.json is legacy-scraper CSS selectors only and is NOT merged. Profiles may override entries.
+source_allowlist:
+  reuters.com: 1
+  apnews.com: 1
+  bbc.com: 1
+  kathmandupost.com: 1
+  myrepublica.nagariknetwork.com: 2
+  # Owner decision 2026-12-06: Nepali English press, tier 2. An explicit subdomain entry matches only that
+  # host (and its subdomains), not the whole registrable domain.
+  thehimalayantimes.com: 2
+  english.onlinekhabar.com: 2
+  risingnepaldaily.com: 2
+  nepalnews.com: 2
+  # Owner decision 2026-12-06: major international / wire carriers.
+  washingtonpost.com: 1
+  abcnews.com: 1
+  abcnews.go.com: 1
+  thecanadianpressnews.ca: 1
+  theguardian.com: 1
+  aljazeera.com: 1
+  nzherald.co.nz: 2
+  # Owner decision 2026-12-07: three more Nepali English outlets, tier 2. english.ratopati.com is an explicit subdomain entry:
+  # it does NOT trust ratopati.com / www.ratopati.com (the Nepali-language site).
+  english.ratopati.com: 2
+  nepalitimes.com: 2
+  nepallivetoday.com: 2
+  # Owner decision 2026-12-06: official sources, tier 1. "*.gov.np" = suffix rule on a label boundary
+  # (mofa.gov.np ok; evilgov.np and gov.np.evil.com are not).
+  uscis.gov: 1
+  state.gov: 1
+  travel.state.gov: 1
+  np.usembassy.gov: 1
+  mofa.gov.np: 1
+  "*.gov.np": 1
+max_trust_tier: 2
+# Owner decision 2026-12-06: no repeats over time; fresh content or genuine follow-ups only.
+max_unclaimed_numeric: 2         # verifier: more genuine unclaimed numbers than this -> not verified
+freshness_window_days: 30          # compare with posts/site articles from the last N days (env-overridable)
+# Money rule (owner 2026-12-09): amounts + currency are checked against the sources; the model never converts. A conversion is
+# allowed only if the source states it or it is computed by code from a rate listed here (each: from, to, rate, date, source).
+# Empty = every model conversion is refused.  Example: {from: USD, to: NPR, rate: 133.5, date: "2026-12-09", source: "Nepal Rastra Bank"}
+fx_rates: []
+max_money_removals: 2            # wrong-amount sentences removed per post before it is held
+freshness_prefilter_threshold: 0.25  # loose title-token Jaccard that makes a prior article "related" (no LLM below it)
+allow_follow_ups: true             # false = every related story is skipped as DUPLICATE
+recency_hours: 48
+min_sources: 2                 # global default; categories below follow source_policy
+# Owner decision 2026-12-07: per-category source policy (pipeline/source_policy.py). Wire copies still count once.
+#   entertainment: 1 source, any trusted (tier<=2) OR an entertainment-only tier-3 source (never counts for news/sports)
+#   sports: 1 source, trusted (tier<=2) OR an official body/scorecard domain (sports only)
+#   nepal-news SOFT (community/culture/diaspora/events/official): 1 if that source is tier 1 or official/primary, else 2
+#   nepal-news HARD (politics/crime/disaster/accident/health/deaths or a never-auto term, or unknown class): 2, awaiting_owner
+source_policy:
+  entertainment: {min_sources: 1}
+  sports: {min_sources: 1}
+  nepal_news_soft: {min_sources: 1}
+  nepal_news_hard: {min_sources: 2}
+  hard_classes: [politics, crime, disaster, accident, health, deaths]
+  soft_classes: [community, culture, diaspora, events, official]
+  official_primary_sources: ["*.gov.np", uscis.gov, state.gov, np.usembassy.gov, mofa.gov.np]
+  entertainment_tier: 3
+  # host (+ optional path prefixes). Entertainment ONLY; these never count for news or sports. Owner can edit.
+  entertainment_sources:
+    - {domain: onlinekhabar.com, paths: ["/entertainment", "/content/entertainment", "/kala"]}
+    # ratopati story URLs carry no section (/story/<id>/...), so only explicit section paths qualify (owner: verify/extend)
+    - {domain: ratopati.com, paths: ["/entertainment", "/kala", "/cinema", "/category/entertainment"]}
+    - {domain: setopati.com, paths: ["/kala", "/entertainment"]}
+    # Owner decision 2026-12-07: Nepali film / entertainment portals, whole host (they are entertainment-only), EXACT host (+ www).
+    # Tier 3 = entertainment only; never counts for news or sports. Relevance gate, core facts and all date checks still apply.
+    - {domain: thuloparda.com}
+    - {domain: artistkhabar.com}
+    - {domain: abfilmy.com}
+    - {domain: cinepati.com}
+    - {domain: lensnepal.com}                  # /feed returns 200 with 0 items: tier 3 only, no discovery feed
+    - {domain: thefilmnepal.com}               # English; no RSS found (probed /feed /rss /feed.xml /atom.xml ...)
+    - {domain: thecinemanepal.com}             # English; no RSS found
+    - {domain: nepalfilminsider.com}           # English; no RSS found
+    - {domain: filmykhabar.com}                # blocks automated fetch (HTTP 406): harmless, fetches will fail
+    - {domain: cinepatra.com}                  # blocks automated fetch (HTTP 403)
+    - {domain: merofilm.com}                   # blocks automated fetch (Cloudflare 403)
+    - {domain: cinemaghar.com}                 # blocks automated fetch (HTTP 406)
+    # General portals (khabarhub, himalpress, nepalsamaya, nepalpress, annapurnapost, gorkhapatraonline) are NOT listed here: their story
+    # URLs carry no section path (/2026/12/<id>/, /story/<id>, /news/<id>), so only their feeds are used (discovery, never evidence).
+  # official bodies / scorecards, sports ONLY (kept conservative; verify and edit)
+  sports_official_sources: [icc-cricket.com, cricketnepal.org.np, the-anfa.com]
+max_sources_per_topic: 3
+source_token_cap: 1500       # approx tokens per source (chars/4)
+max_articles_per_run: 3
+# transient fetch errors (connection reset/TLS/timeout/HTTP 429/5xx) are retried; other 4xx never
+fetch_max_retries: 2
+fetch_retry_backoff_s: [1, 3]
+# URL paths that are not text articles (skipped before fetching; the publisher's own article is tried instead)
+non_article_path_patterns: ['/(video|videos|gallery|galleries|photo-gallery|photos|slideshow|live|live-updates|live-blog|podcast|podcasts|hub|interactive)(/|$)']
+# when a topic has >= 1 but < min_sources usable sources: ONE extra Google News search (allowlisted site: operators) before dropping it
+source_topup: true
+# scout: minimum category-fit confidence (0-1); a topic below it is excluded from that category instead of forced in
+scout_min_category_fit: 0.6
+# after a LIVE run that posted articles, review exactly those posts at once (all checks pass -> published; doubt -> awaiting_owner;
+# failed a hard gate -> not_recommended). --no-review switches it off for one run; dry runs never chain.
+auto_review_after_post: true
+# ---- topic discovery (NOT evidence): popular Nepali news sites are read only for headlines/links/tags to find what is
+# happening. Gather still needs >= min_sources allowlisted sources found through Google News; a discovery link counts as
+# evidence only when its own domain is already in source_allowlist. A failing feed is logged and never fails a run.
+discovery_enabled: true
+discovery_max_items_per_feed: 6
+discovery_feeds:
+  - {url: "https://www.setopati.com/feed", lang: ne, categories: mixed}
+  - {url: "https://www.dcnepal.com/feed", lang: ne, categories: mixed}
+  - {url: "https://www.onlinekhabar.com/feed", lang: ne, categories: mixed}
+  - {url: "https://www.onlinekhabar.com/content/entertainment/feed", lang: ne, categories: entertainment}
+  - {url: "https://english.onlinekhabar.com/feed", lang: en, categories: mixed}
+  - {url: "https://www.ratopati.com/feed", lang: ne, categories: mixed}
+  - {url: "https://english.ratopati.com/feed", lang: en, categories: mixed}
+  - {url: "https://baahrakhari.com/feed", lang: ne, categories: mixed}
+  - {url: "https://www.nepalitimes.com/feed", lang: en, categories: mixed}
+  - {url: "https://www.nepallivetoday.com/feed", lang: en, categories: mixed}
+  # Owner decision 2026-12-07: film portals (entertainment hint) and more general portals (mixed). Feeds verified 2026-12-07.
+  - {url: "https://www.thuloparda.com/feed", lang: ne, categories: entertainment}
+  - {url: "https://www.artistkhabar.com/feed", lang: ne, categories: entertainment}
+  - {url: "https://www.abfilmy.com/feed", lang: ne, categories: entertainment}
+  - {url: "https://www.cinepati.com/feed", lang: ne, categories: entertainment}
+  - {url: "https://www.khabarhub.com/feed", lang: ne, categories: mixed}
+  - {url: "https://english.khabarhub.com/feed", lang: en, categories: mixed}
+  - {url: "https://www.himalpress.com/feed", lang: ne, categories: mixed}
+  - {url: "https://www.nepalsamaya.com/feed", lang: ne, categories: mixed}
+  - {url: "https://annapurnapost.com/rss", lang: ne, categories: mixed}
+  - {url: "https://annapurnapost.com/rss/entertainment", lang: ne, categories: entertainment}
+  - {url: "https://gorkhapatraonline.com/rss", lang: ne, categories: mixed}
+  - {url: "https://gorkhapatraonline.com/rss/entertainment", lang: ne, categories: entertainment}
+  - {url: "https://nepalpress.com/rss", lang: ne, categories: mixed}
+# extra Google News search terms, used ONLY for categories requested in that run (alongside include_keywords)
+max_queries_per_category: 8
+category_search_terms:
+  # NOTE: bare "Kollywood" is also the TAMIL film industry (it returned only Tamil stories on 2026-12-07): always "Nepali Kollywood".
+  entertainment: [Nepali Kollywood, Nepali movie, Nepali song, Nepali singer, Nepali actor, Nepali actress, Nepali music video, Nepali web series, Nepal box office, Nepali concert USA]
+  sports: [Nepal cricket, Nepal national cricket team, Nepal football, ANFA, Nepal Premier League, Nepali athlete, Nepal volleyball]
+  nepal-news: [Nepal, Kathmandu, Nepali community US, Nepal government, Nepal TPS]
+# Google News politeness (one shared limiter for scout + gather): min seconds between requests, one back-off retry on HTTP 429
+# (Retry-After respected up to the cap), and a request budget per phase. When it is used up the run leans on discovery feeds.
+google_news_min_interval_s: 1.5
+google_news_retry_after_cap_s: 10
+google_news_max_queries: 16
+google_news_max_gather_queries: 40
+# a topic must be about Nepal / Nepali people / Nepali works (marker in topic, query, keyword or tags; discovery items are Nepal by source)
+nepal_relevance_terms: [nepal, nepali, nepalese, kathmandu, pokhara, lalitpur, bhaktapur, biratnagar, himalaya, everest, sherpa, gurkha, dashain, tihar, nrn, anfa, kollywood nepal, "nepal-us"]
+# a fetched source counts toward the source policy only if it covers the topic (entity present + this share of the topic's terms)
+source_relevance_enabled: true
+source_relevance_min_ratio: 0.5
+category_counts: null          # set by --counts / --categories+--per-category: {category: posts wanted}; scout/gather/publish cap each category
+per_category: null             # set by --per-category: the scout/gatherer aim for N topics per selected category
+max_candidates: 100
+approval_mode: manual        # manual | auto
+auto_publish_threshold: 85
+experiment_start: null       # ISO date; run exits outside [start, end]
+experiment_end: null
+dry_run: true
+token_budget_usd_per_run: 1.0
+# Image chain: (a) source og:image only if its domain is in image_ok_domains, (b) Wikimedia Commons (PD/CC0/CC BY/
+# CC BY-SA, credited), (c) branded title card. No AI images, no hotlinking, featuredImage is never sent.
+# 2026-12-08 chain (first that succeeds): (1) official promo/poster of the story's own subject inside our designed frame, (1b) owner-cleared
+# publisher photo, (2) designed story card from VERIFIED facts (big number / quote / scoreline), (3) licensed photo background (Wikimedia
+# Commons, Openverse CC0/BY/BY-SA, credited), (4) designed headline card. Hard news: designed card only. Never AI images or agency photos.
+image_policy: licensed_or_card     # licensed_or_card | none
+media_groups:                     # outlets under common ownership count as ONE for the shared-handout rule (and its reposts too)
+  kantipur: [kathmandupost.com, ekantipur.com, kantipurtv.com, kantipurfm.com]
+  nagarik: [nagariknews.nagariknetwork.com, nagariknetwork.com, myrepublica.nagariknetwork.com, myrepublica.com, nagariknews.com]
+  onlinekhabar: [onlinekhabar.com, english.onlinekhabar.com, ne.onlinekhabar.com]
+  setopati: [setopati.com, en.setopati.com]
+  ratopati: [ratopati.com, english.ratopati.com]
+  himalayan: [thehimalayantimes.com]
+  gorkhapatra: [risingnepaldaily.com, gorkhapatraonline.com]   # state-owned Gorkhapatra Corporation
+codex_images: true                # local Codex CLI (ChatGPT login): B illustration (published, soft news only) + A creative (saved for review only)
+codex_images_in_dry_run: false    # dry runs skip Codex unless this is true
+codex_timeout_s: 300
+codex_max_posts_per_run: 4
+image_review_dir: "D:\\PMST-image-review"     # <dir>/<YYYY-MM-DD>/<post-slug>/ : A-creative.png, B-policy.png, B-final.png, prompts.md
+image_chain: [poster, handout, og, codex, pool, theme, card]    # steps that may run, in this fixed order (pool = collage / single photo); remove one to switch it off
+theme_graphics: true                # code-drawn theme graphic (open-licence icons + subject name) before the plain headline card
+handout_images: true               # the same image on >= 2 independent outlets with no agency/photographer credit may be used (credit "Image: via A, B")
+promo_images: true                 # allow official promo/poster images (credited "Poster: <subject> / via <publisher>")
+openverse: true                    # Openverse photo search (CC0 / CC BY / CC BY-SA only) next to Wikimedia Commons
+youtube_embed: true                # entertainment only: official trailer/song via the YouTube Data API (<= 2 search calls per run)
+youtube_embed_days: 90
+youtube_official_channels: []     # extra channel names accepted as official (besides channels carrying the film/artist/producer name)
+image_ok_domains: []               # publishers that granted image permission, e.g. [kathmandupost.com]
+media_layout: none                 # none | branded (frame + credit strip on og/commons photos, photo untouched)
+image_poll_interval_s: 5           # wait for the image processor (media/u/<uuid>/thumb.webp on the CDN)
+image_poll_timeout_s: 90
+# API targets (non-secret). Pick with --target local|prod. Credentials come from files, see README.
+api:
+  local:                           # docker stack (D:/pmstmigrate DOCKER.md) + cognito-local emulator
+    base_url: http://localhost:8080
+    cognito_endpoint: http://localhost:9229
+    cognito_pool_id: local_5HNqZE90
+    cognito_client_id: eme9fqg3sa1uqalpsv18fcuz7
+    region: us-east-1
+    media_cdn: null                # no CDN locally: images end as image_pending
+  prod:
+    base_url: https://q9zxosk8f9.execute-api.us-east-1.amazonaws.com/prod/api
+    cognito_endpoint: null
+    cognito_pool_id: us-east-1_1dEqFgYNR
+    cognito_client_id: 7vs3hhs2v743l34d1j8jhqbnqk
+    region: us-east-1
+    media_cdn: https://d2f5kzshaq1nf6.cloudfront.net
+youtube:
+  enabled: true
+  max_searches: 5            # search.list costs 100 quota units each
+  max_results: 10
+state_file: runs/posted_external_ids.json
+models:
+  scout: claude-haiku-5-5
+  verifier: claude-haiku-5-5
+  writer: claude-sonnet-5-5
+  reviewer: claude-haiku-5-5   # python -m pipeline.review (separate prompt: prompts/reviewer.md)
+  # output_config.effort per stage (thinking is adaptive; its tokens bill as output). Not env-overridable.
+  effort: {scout: low, freshness: low, verifier: medium, writer: medium, reviewer: medium}
+# USD per million tokens, from Anthropic pricing as of 2026-12-06 (haiku prices apply to prompts <=100K tokens).
+# cache_write = 1.25x input (5-minute ephemeral cache); cache_read = 0.1x input.
+prices:
+  claude-haiku-5-5:  {input: 0.10, output: 0.50, cache_write: 0.125, cache_read: 0.01}
+  claude-sonnet-5-5: {input: 2.00, output: 10.00, cache_write: 2.50, cache_read: 0.10}
+# Reviewer (python -m pipeline.review, moderator bot). Single flow: bot posts are fixed+published or held; human posts published as written or flagged/held.
+review:
+  lookback_hours: 48            # only pending posts created within this window (--lookback-hours)
+  max_articles: 20              # per run (--max)
+  max_publish_per_day: 5        # UTC day, counted from runs/review_history.json
+  min_age_minutes: 0            # bot posts younger than this are deferred (not recorded as reviewed)
+  min_age_minutes_human: 30     # same for real users' posts (they may still be editing)
+  # Bot identity = authorId in this list (the newsdesk bot's user id). Display names are never used.
+  bot_author_ids: ["4f9c1625-58a7-4d4c-9126-8bec6e14c3a8"]
+  human_min_claim_coverage: 0.7 # human posts: share of factual sentences the model's quoted claims must cover
+  advisory_history_max: 500     # advisory entries kept in runs/review_history.json
+  site_categories: [nepal-news, entertainment, sports, housing-rental]
+  # Never auto-publish these topic classes (article category OR the model's topic_class) or any term below -> hold.
+  never_auto_categories: [politics, crime, health, deaths, disaster, accident]
+  # Matched on title+excerpt+body, bot AND human posts. English = case-insensitive word-START stems (kill -> killed,
+  # killing); Devanagari = whole word incl. common postpositions. False positives (e.g. "deadline", "court" in
+  # "courtesy") just mean "held for the owner" - safe by design.
+  never_auto_terms: [kill, dead, death, died, dies, murder, homicide, suicide, "body found", funeral, obituary,
+                     "passed away", "passes away", "pass away", demise, "निधन", accident, crash, collision, injur, casualt,
+                     police, arrest, charged, court, verdict, sentence, jail, prison, rape, assault, robber, fraud,
+                     smuggl, drugs, "shot dead",
+                     avalanche, flood, landslide, earthquake, quake, missing, detained, fire, wildfire, blaze, collapse,
+                     rescue, stranded, evacuat, storm, drown, stampede, explosion,
+                     "बाढी", "पहिरो", "भूकम्प", "हिमपहिरो", "बेपत्ता", "आगलागी", "उद्धार", "हिरासत",
+                     election, minister, parliament, "political party", "party leader", government, protest, strike, bandh,
+                     hospital, disease, outbreak, epidemic, covid, cancer, vaccin, medicine,
+                     "मृत्यु", "मृत", "मारिए", "हत्या", "आत्महत्या", "दुर्घटना", "घाइते", "प्रहरी", "पक्राउ", "अदालत",
+                     "जेल", "बलात्कार", "चुनाव", "निर्वाचन", "मन्त्री", "प्रधानमन्त्री", "संसद", "सरकार", "आन्दोलन",
+                     "बन्द", "अस्पताल", "रोग", "महामारी", "खोप"]
+  shingle_overlap_max: 0.6      # human posts: share of the article's 5-word shingles found in one source -> copying
+  max_removed_fraction: 0.3     # bot fix: removing unsourced sentences may drop at most this share of the body text
+  corroboration_recency_hours: 168
+  repair_images: true           # bot posts: an image problem is never a hold reason - add/normalise the credit or replace the image (same chain)

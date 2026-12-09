@@ -1,0 +1,127 @@
+{
+    "_comment": "Legacy scraper CSS selectors only. The v2 pipeline ignores this file for trust: config/campaign.yaml source_allowlist (+ profile overrides) is the ONLY trust source.",
+    "news_sources": [
+        {
+            "name": "onlinekhabar",
+            "base_url": "https://www.onlinekhabar.com",
+            "entertainment_url": "https://www.onlinekhabar.com/category/entertainment",
+            "language": "nepali",
+            "selector": "div.news-item",
+            "title_selector": "h2 a",
+            "link_selector": "h2 a",
+            "image_selector": "img",
+            "date_selector": ".date",
+            "content_selector": ".content"
+        },
+        {
+            "name": "ekantipur",
+            "base_url": "https://ekantipur.com",
+            "entertainment_url": "https://ekantipur.com/entertainment",
+            "language": "nepali",
+            "selector": "article.news",
+            "title_selector": "h2 a",
+            "link_selector": "h2 a",
+            "image_selector": "img",
+            "date_selector": ".time",
+            "content_selector": ".description"
+        },
+        {
+            "name": "thehimalayantimes",
+            "base_url": "https://thehimalayantimes.com",
+            "entertainment_url": "https://thehimalayantimes.com/entertainment",
+            "language": "english",
+            "selector": "article.post",
+            "title_selector": "h3 a",
+            "link_selector": "h3 a",
+            "image_selector": "img",
+            "date_selector": ".entry-date",
+            "content_selector": ".entry-summary"
+        },
+        {
+            "name": "ratopati",
+            "base_url": "https://ratopati.com",
+            "entertainment_url": "https://ratopati.com/category/entertainment",
+            "language": "nepali",
+            "selector": "div.news-list-item",
+            "title_selector": "h2 a",
+            "link_selector": "h2 a",
+            "image_selector": "img",
+            "date_selector": ".published-date",
+            "content_selector": ".excerpt"
+        },
+        {
+            "name": "setopati",
+            "base_url": "https://www.setopati.com",
+            "entertainment_url": "https://www.setopati.com/entertainment",
+            "language": "nepali",
+            "selector": "article.news-article",
+            "title_selector": "h2 a",
+            "link_selector": "h2 a",
+            "image_selector": "img",
+            "date_selector": ".date-time",
+            "content_selector": ".content-excerpt"
+        }
+    ],
+    "video_sources": [
+        {
+            "name": "youtube_nepali_entertainment",
+            "base_url": "https://www.googleapis.com/youtube/v3",
+            "channels": [
+                "UC7JG9zKZL5p6L6I4M8N7Q9Q",
+                "UC8H7L0N9O1P2Q3R4S5T6U7V"
+            ],
+            "keywords": [
+                "nepali entertainment",
+                "nepali music",
+                "nepali movie",
+                "nepali comedy"
+            ],
+            "region": "NP",
+            "max_results": 20
+        }
+    ],
+    "video_filters": {
+        "language_filter": {
+            "priority_keywords": [
+                "nepal",
+                "nepali",
+                "नेपाल",
+                "नेपाली"
+            ],
+            "exclude_keywords": [
+                "hindi",
+                "bhojpuri",
+                "bollywood",
+                "भोजपुरी",
+                "हिन्दी"
+            ],
+            "check_country": true,
+            "check_language_tag": true
+        },
+        "video_types": {
+            "trailer": {
+                "keywords": [
+                    "trailer",
+                    "teaser",
+                    "official trailer"
+                ],
+                "ranking": {
+                    "recent_popular_count": 3,
+                    "recent_window_months": 3,
+                    "highest_view_count": 2,
+                    "highest_view_window_months": 12
+                }
+            },
+            "music_video": {
+                "keywords": [
+                    "song",
+                    "music video",
+                    "lyrical video",
+                    "audio",
+                    "official video",
+                    "lyrics"
+                ]
+            }
+        }
+    }
+}

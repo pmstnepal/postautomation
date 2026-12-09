@@ -44,3 +44,16 @@ failed_posts.json
 .env.development.local
 .env.test.local
 .env.production.local 
+# Pipeline run artifacts
+runs/
+.venv-pipeline/
+
+# Secrets / state
+credentials*.json
+client_secret*.json
+token.json
+.env.*
+!.env.example
+
+# owner story briefs (dashboard-written, may hold unpublished notes/photos)
+briefs/
