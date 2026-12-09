@@ -93,6 +93,11 @@ max_trust_tier: 2
 # Owner decision 2026-12-06: no repeats over time; fresh content or genuine follow-ups only.
 max_unclaimed_numeric: 2         # verifier: more genuine unclaimed numbers than this -> not verified
 freshness_window_days: 30          # compare with posts/site articles from the last N days (env-overridable)
+# Money rule (owner 2026-12-09): amounts + currency are checked against the sources; the model never converts. A conversion is
+# allowed only if the source states it or it is computed by code from a rate listed here (each: from, to, rate, date, source).
+# Empty = every model conversion is refused.  Example: {from: USD, to: NPR, rate: 133.5, date: "2026-12-09", source: "Nepal Rastra Bank"}
+fx_rates: []
+max_money_removals: 2            # wrong-amount sentences removed per post before it is held
 freshness_prefilter_threshold: 0.25  # loose title-token Jaccard that makes a prior article "related" (no LLM below it)
 allow_follow_ups: true             # false = every related story is skipped as DUPLICATE
 recency_hours: 48

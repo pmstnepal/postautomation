@@ -197,6 +197,8 @@ def write_summary(ctx, llm, exit_code: int, target: Optional[str] = None, flow_r
     doc["replacements"] = write.get("replacements", [])
     doc["date_checks"] = {a["topic"]["topic"]: (a.get("verification") or {}).get("date_checks") for a in write.get("articles", [])
                           if (a.get("verification") or {}).get("date_checks")}
+    doc["money_checks"] = {a["topic"]["topic"]: (a.get("verification") or {}).get("money_checks") for a in write.get("articles", [])
+                           if (a.get("verification") or {}).get("money_checks")}
     doc["machine_translated"] = {t["topic"]: t["machine_translated_sources"] for t in gather.get("topics", [])
                                  if t.get("machine_translated_sources")}
     doc["discovery"] = scout.get("discovery")

@@ -52,6 +52,10 @@ CORE FACTS (strict, checked by code; owner rule 2026-12-07)
 - The user message has a FACTS TABLE built by code from the sources. Use ONLY names, places, numbers, quotes and times
   that are in the sources/table. Copy names and place spellings exactly as the table gives them, numbers exactly (no
   rounding, no new totals), and quotes word for word inside quotation marks.
+- MONEY: every amount keeps the source's currency and exact value (see the MONEY row: "Rs 13 crore 2 lakh 84 thousand 227" =
+  NPR 130,284,227). Never turn NPR into $ or INR into NPR (Rs in an Indian source is INR: write "Indian rupees" or the sign).
+  No conversions, totals or rounding of your own; "over/about/nearly" only when the figure really is above/near the source value
+  in the same direction (over 13 crore for 13,02,84,227). Copy the source's form of the amount.
 - Times: copy the source's time and zone. If you add another zone, use ONLY the converter wording from the TIMES row
   ("7:00 pm NPT (8:15 am ET)"). NEVER convert a time or a date yourself. Do not add a place, person or number that is
   not in the sources.

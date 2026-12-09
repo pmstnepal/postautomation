@@ -5,7 +5,7 @@ from typing import Any, Dict, List
 
 from bs4 import BeautifulSoup
 
-from . import core_facts, date_checks, nepali_dates
+from . import core_facts, date_checks, money, nepali_dates
 from .common import escape_text, prompt_tag, redact_url, safe_float, safe_int
 from .llm import BudgetExceeded, load_prompt
 from .writer import format_sources
@@ -440,11 +440,18 @@ def verify_article(llm, cfg: Dict[str, Any], topic: Dict[str, Any], draft: Dict[
         elif f["kind"] == "date_conflict" and f.get("where") == "content" and date_checks.repair_conflict(draft, f):
             f["status"] = "fixed"
             fact_fixes.append({"kind": "date_conflict", "from": f["found"], "to": "(sentence dropped)"})
+    money_removed = 0
+    for f in fact_findings:   # wrong amount/currency in a body sentence (not lead/title/excerpt/SEO): drop that sentence, capped
+        if core_facts.money_removable(f) and money_removed < int(cfg.get("max_money_removals", core_facts.MONEY_REMOVAL_CAP)):
+            new_html = core_facts.drop_money_sentence(draft.get("html") or "", f["found"])
+            if new_html is not None:
+                draft["html"], f["status"], money_removed = new_html, "fixed", money_removed + 1
+                fact_fixes.append({"kind": "money", "from": f["found"], "to": "(sentence removed)"})
     if fact_fixes:   # re-run the whole check on the repaired draft; only what is still wrong blocks
         fixed = [f for f in fact_findings if f.get("status") == "fixed"]
         fact_findings = fixed + core_facts.check_fields(core_facts.draft_fields(draft, caps), corpus, include_dates=True)
     if fact_fixes:
-        flags.append("facts: spelling fixed to the source: " + "; ".join(f"{x['from']!r} -> {x['to']!r}" for x in fact_fixes[:5]))
+        flags.append("facts: fixed to the source (spelling / amount form / wrong-amount sentence removed): " + "; ".join(f"{x['from']!r} -> {x['to']!r}" for x in fact_fixes[:5]))
     fact_block = core_facts.unresolved(fact_findings)
     if fact_block:
         flags.append("facts: " + "; ".join(f["message"] for f in fact_block[:5]))
@@ -472,6 +479,7 @@ def verify_article(llm, cfg: Dict[str, Any], topic: Dict[str, Any], draft: Dict[
         "single_source": single, "removed_disclaimers": removed_disclaimers, "advisory_notes": advisory, "attribution_repairs": repairs, "sentence_verdicts": sent_verdicts,
         "fact_findings": fact_findings,
         "date_checks": core_facts.date_check_summary(corpus, fact_findings),
+        "money_checks": money.summary(fact_findings, corpus.money),
         "removed_unsupported": removed,
         "date_findings": dates["findings"],
         "date_problems": date_problems,

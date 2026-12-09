@@ -894,19 +894,23 @@ def fact_fixable(f: Dict[str, Any]) -> bool:
     """Bot posts: a name/place spelling variant -> source spelling; a wrong time conversion -> the converter value."""
     if f["kind"] in ("weekday", "relative_date", "date_conflict"):   # date repairs (never guessing): drop/rephrase the phrase
         return True
-    return bool(f.get("expected")) and ((f["severity"] == "variant" and f["kind"] in ("name", "place")) or f["kind"] == "time")
+    if core_facts.money_removable(f):   # wrong amount/currency in a body sentence: sentence removed (lead/title/excerpt/SEO: hold)
+        return True
+    return bool(f.get("expected")) and ((f["severity"] == "variant" and f["kind"] in ("name", "place", "money")) or f["kind"] == "time")
 
 
 def fact_flaggable(f: Dict[str, Any]) -> bool:
     """Users' posts: clear mismatches only (spelling variant, wrong time conversion, a look-alike of a sourced name)."""
     return fact_fixable(f) or f["kind"] in ("date_conflict", "date_plausibility") or (
-        f["kind"] in ("name", "weekday", "relative_date") and bool(f.get("expected")))
+        f["kind"] in ("name", "weekday", "relative_date") and bool(f.get("expected"))) or (
+        core_facts.money.is_money(f) and f["severity"] in ("refuse", "variant"))   # users: wrong amount/currency flagged, found vs expected
 
 
 def facts_check(env: ReviewEnv, art: Dict[str, Any], srcs: List[Dict[str, Any]], human: bool = False) -> List[Dict[str, Any]]:
     created = freshness.parse_dt(art.get("createdAt"))
     corpus = core_facts.corpus_for_sources([x for x in srcs if x.get("loaded", True)], exempt=" ".join(core_facts.BRAND),
                                            article_date=created.date() if created else env.now.date())
+    corpus.fx_rates = list(env.cfg.get("fx_rates") or [])
     out = core_facts.check_fields(core_facts.payload_fields(seo_payload(art) | {"title": art.get("title"), "content": art.get("content"),
                                                                               "excerpt": art.get("excerpt")}),
                                    corpus, include_dates=False)
@@ -954,8 +958,20 @@ def plan_fact_fixes(art: Dict[str, Any], content: Optional[str], title: Optional
             changed.add("content")
             fixes.append({"field": "content", "kind": "date", "before": f["found"], "after": "(rephrased/dropped)",
                           "reason": f"date check ({f['kind']}): {f['message'][:120]}"})
+    removed_money = 0
+    for f in findings:   # a wrong amount in a non-core body sentence: remove the whole sentence (capped); lead/other fields hold
+        if core_facts.money_removable(f):
+            if f["found"] not in cur["content"]:
+                continue
+            new = core_facts.drop_money_sentence(cur["content"], f["found"]) if removed_money < core_facts.MONEY_REMOVAL_CAP else None
+            if new is None:
+                return None, None, {}, [], f"cannot remove the sentence with the wrong amount {f['found']!r} safely (lead sentence, repeated or over the cap)"
+            cur["content"], removed_money = new, removed_money + 1
+            changed.add("content")
+            fixes.append({"field": "content", "kind": "remove_sentence", "before": f["found"], "after": "",
+                          "reason": f"amount/currency not matching the sources: {f['message'][:120]}; non-core sentence removed"})
     for f in findings:
-        if f["kind"] == "date" or f["kind"] in ("weekday", "relative_date", "date_conflict") or not fact_fixable(f):
+        if f["kind"] == "date" or f["kind"] in ("weekday", "relative_date", "date_conflict") or core_facts.money_removable(f) or not fact_fixable(f):
             continue
         hit = False
         for key in list(cur):
@@ -1873,6 +1889,7 @@ def _evaluate(env: ReviewEnv, art: Dict[str, Any], kind: str, rep: Dict[str, Any
                                       + "; ".join(f["found"][:40] for f in tr_[:4])))
                 rep["fact_findings"] = ff
                 rep["_fact_srcs"] = srcs
+                rep["money_checks"] = core_facts.money.summary(ff, [])
         else:
             model = human_model_check(env, art)
             gates.append(claims_gate_human(model))
@@ -1881,6 +1898,7 @@ def _evaluate(env: ReviewEnv, art: Dict[str, Any], kind: str, rep: Dict[str, Any
                 ff = facts_check(env, art, model["sources"], human=True)
                 model["fact_findings"] = ff
                 rep["fact_findings"] = ff
+                rep["money_checks"] = core_facts.money.summary(ff, [])
                 gates.append(facts_gate(ff, kind))
             else:   # no corroboration: a weekday that contradicts its date is still a clear mistake
                 created = freshness.parse_dt(art.get("createdAt")) or env.now

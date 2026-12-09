@@ -19,7 +19,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import yaml
 
-from . import nepali_dates
+from . import money, nepali_dates
 
 PLACES_PATH = Path(__file__).resolve().parent.parent / "config" / "places.yaml"
 KEYWORD_MAP_PATH = Path(__file__).resolve().parent.parent / "config" / "keyword_map.yaml"
@@ -450,6 +450,8 @@ class Corpus:
         self.quotes = [q for f in facts for q in f["quotes"]]
         self.times = [t for f in facts for t in f["times"]]
         self.dates = event_dates(self.texts)
+        self.money = [m for t in self.texts for m in money.extract(t, bool(re.search(r"₹|INR|Indian rupee", t)))]
+        self.fx_rates: List[Dict[str, Any]] = []
         letters = [ch for ch in " ".join(self.texts) if ch.isalpha()]
         self.nepali = bool(letters) and sum(1 for ch in letters if _is_dev(ch)) / len(letters) >= 0.3   # Nepali-language sources
 
@@ -461,6 +463,8 @@ def corpus_for_sources(sources: List[Dict[str, Any]], extra: Iterable[str] = (),
     pubs = [d for d in (date_checks.parse_date(s.get("date")) for s in sources) if d]
     c = Corpus(texts + list(extra), exempt, pubs, article_date)
     c.source_texts = [str(s.get("text", "")) for s in sources]
+    if sources:
+        c.money = money.extract_sources(sources)   # 'Rs' = NPR, or INR for an Indian source
     c.dated_source_texts = [(text, pub) for text, source in zip(c.source_texts, sources)
                             if (pub := date_checks.parse_date(source.get("date")))]
     c.sourced_weekdays = date_checks.sourced_weekdays(sources)
@@ -476,7 +480,9 @@ def exempt_text(topic: Dict[str, Any], cfg: Optional[Dict[str, Any]] = None) -> 
 
 
 def corpus_for_topic(topic: Dict[str, Any], cfg: Optional[Dict[str, Any]] = None, article_date: Optional[date] = None) -> Corpus:
-    return corpus_for_sources(topic.get("sources") or [], exempt=exempt_text(topic, cfg), article_date=article_date)
+    c = corpus_for_sources(topic.get("sources") or [], exempt=exempt_text(topic, cfg), article_date=article_date)
+    c.fx_rates = list((cfg or {}).get("fx_rates") or [])
+    return c
 
 
 # ---- matching -------------------------------------------------------------------------------------------------
@@ -617,6 +623,15 @@ def check_fields(fields: Dict[str, Any], c: Corpus, include_dates: bool = True) 
             elif not c.nepali and normalize(alias) not in {normalize(x) for x in c.place_spellings.get(canon, [])}:
                 exp = c.place_spellings[canon][0]
                 add("place", "variant", where, alias, exp, f"place {alias!r} in {where} is spelled {exp!r} in the sources")
+        mfs, mentions = money.check_text(txt, where, c.money, c.fx_rates)
+        for mf in mfs:
+            add(mf["kind"], mf["severity"], where, mf["found"], mf["expected"], mf["message"])
+            findings[-1].update({k: mf[k] for k in ("amount", "source_currency", "currency_basis") if k in mf})
+        if mentions:   # an amount's digits are checked as money, not again as plain numbers
+            numtext = money.blank_spans(txt, mentions)
+            for frag in sorted({d["text"] for d in f["dates"]} | {t["raw"] for t in f["times"]}, key=len, reverse=True):
+                numtext = numtext.replace(frag, " ")
+            f["numbers"] = extract_numbers(numtext)
         for n in f["numbers"]:
             if n["value"] not in c.numbers and n["value"] not in c.number_word_values:
                 add("number", "refuse", where, n["raw"], None, f"number {n['raw']!r} in {where} is not in the sources")
@@ -786,7 +801,7 @@ def autofix_variants(draft: Dict[str, Any], findings: List[Dict[str, Any]]) -> L
     status fixed/unfixed and returns the applied fixes (recorded in the verification result)."""
     fixes = []
     for f in findings:
-        if f["severity"] != "variant" or not f.get("expected") or f["kind"] not in ("name", "place"):
+        if f["severity"] != "variant" or not f.get("expected") or f["kind"] not in ("name", "place", "money"):
             continue
         changed = False
         for key in ("title", "excerpt", "html"):
@@ -805,6 +820,32 @@ def autofix_variants(draft: Dict[str, Any], findings: List[Dict[str, Any]]) -> L
         if changed:
             fixes.append({"kind": f["kind"], "from": f["found"], "to": f["expected"]})
     return fixes
+
+
+MONEY_REMOVAL_CAP = 2   # sentences removed per post for a wrong amount; more -> hold
+
+
+def drop_money_sentence(html: str, found: str) -> Optional[str]:
+    """Remove the ONE whole body sentence containing the wrong amount `found` (a non-core sentence: never the lead = first sentence of
+    the first paragraph). None = cannot do it safely (lead, several paragraphs, not found) -> hold."""
+    paras = list(re.finditer(r"<p[^>]*>(.*?)</p>", html or "", re.S))
+    hits = [(i, p) for i, p in enumerate(paras) if found in p.group(1)]
+    if len(hits) != 1:
+        return None
+    i, p = hits[0]
+    inner = p.group(1)
+    sents = re.split(r"(?<=[.!?])\s+", inner)
+    idx = [k for k, x in enumerate(sents) if found in x]
+    if len(idx) != 1 or (i == 0 and idx[0] == 0):
+        return None
+    kept = " ".join(x for k, x in enumerate(sents) if k != idx[0]).strip()
+    new = (p.group(0).replace(inner, kept, 1)) if kept else ""
+    return html[:p.start()] + new + html[p.end():]
+
+
+def money_removable(f: Dict[str, Any]) -> bool:
+    """A wrong amount (value, currency, conversion, sum) in a body sentence is removable; title/excerpt/SEO/captions are critical."""
+    return money.is_money(f) and f["severity"] == "refuse" and f.get("where") == "content"
 
 
 def unresolved(findings: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -890,6 +931,7 @@ def facts_table(sources: List[Dict[str, Any]], max_items: int = 40) -> str:
             ("RELATIVE DATES IN THE SOURCES, resolved by code (write the absolute date, never 'yesterday'/'today'/'on Monday')", notes["relative"]),
             ("DATE CONFLICTS between sources (say 'Reports differ on the date' or leave the date out)", notes["conflicts"]),
             ("NAMES (source spelling)", names), ("PLACES (source spelling)", places), ("NUMBERS", nums),
+            ("MONEY (amount = currency + exact value; copy the source form and currency, never convert, round or add up amounts; 'over/about/nearly' only with a consistent qualifier)", money.facts_lines(c.money)),
             ("QUOTES (verbatim only)", [f'"{q}"' for q in quotes]), ("TIMES (converter output)", times)]
     return "\n".join(f"{k}: " + ("; ".join(v) if v else "none") for k, v in rows)
 
@@ -916,6 +958,16 @@ def plain_english(f: Dict[str, Any]) -> str:
         return f'the time "{found}" does not match any time in the sources'
     if k == "date":
         return f'the date "{found}" is wrong' + (f" (expected {exp})" if exp else "")
+    if k == "money" and exp:
+        return f'the amount "{found}" is written "{exp}" in the sources; please use the source form (found {f.get("amount")})'
+    if k == "money_currency":
+        return f'the amount "{found}" has the wrong currency: the source says {exp}'
+    if k == "money_conversion":
+        return f'the converted amount "{found}" is not in the sources' + (f" (expected {exp})" if exp else "; please remove the conversion or say where it comes from")
+    if k == "money_sum":
+        return f'the total "{found}" is not in the sources; please use a source figure'
+    if k == "money":
+        return f'the amount "{found}" is not in the sources (found {f.get("amount")})'
     if k == "number":
         return f'the number "{found}" is not in the sources'
     if k == "quote":
