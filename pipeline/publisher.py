@@ -181,7 +181,7 @@ ORIGINAL_LEAD = "Source: PMST US-Nepal reporting"
 
 
 def sources_line(links: List[Tuple[str, str]], credit: Optional[str] = None, credit_url: Optional[str] = None,
-                 credit_label: Optional[str] = None, original: bool = False) -> str:
+                 credit_label: Optional[str] = None, original: bool = False, gallery: Optional[str] = None) -> str:
     """THE footer builder: one compact line, publisher display names only (no titles, no dates, no AI text).
     links = [(url, publisher name)]; credit = e.g. "Photo: Reuters" (rendered once; cards carry none)."""
     parts = " · ".join(f'<a href="{htmllib.escape(u, quote=True)}" rel="nofollow noopener">{htmllib.escape(n)}</a>'
@@ -196,6 +196,8 @@ def sources_line(links: List[Tuple[str, str]], credit: Optional[str] = None, cre
             link = (f' – <a href="{htmllib.escape(credit_url, quote=True)}" rel="nofollow noopener">'
                     f'{htmllib.escape(lab)}</a>')
         out += f" · {htmllib.escape(c)}{link}"
+    if gallery and gallery.strip():
+        out += f" · Gallery: {htmllib.escape(gallery.strip())}"   # optional gallery credits (the site has no gallery captions)
     return f'<section class="pmst-sources"><p class="pmst-sources-line"><small>{out}</small></p></section>'
 
 
@@ -220,23 +222,23 @@ def display_name(url: str, fallback: Optional[str] = None, names: Optional[Dict[
 
 def sources_footer(sources: List[Dict[str, Any]], image_credit: Optional[str] = None,
                    image_source_url: Optional[str] = None, publisher_for_image: Optional[str] = None,
-                   names: Optional[Dict[str, str]] = None, original: bool = False) -> str:
+                   names: Optional[Dict[str, str]] = None, original: bool = False, gallery: Optional[str] = None) -> str:
     if original:   # the owner's notes are source 0 (no link); fetched brief links follow
         links = [(s["url"], display_name(s["url"], s.get("publisher"), names)) for s in sources if s.get("from_brief")]
-        return sources_line(links, image_credit, image_source_url, original=True)
+        return sources_line(links, image_credit, image_source_url, original=True, gallery=gallery)
     links = [(s["url"], display_name(s["url"], s.get("publisher"), names)) for s in sources]   # wire copy: kept member only
-    return sources_line(links, image_credit, image_source_url)
+    return sources_line(links, image_credit, image_source_url, gallery=gallery)
 
 
 def build_content(draft_html: str, sources: List[Dict[str, Any]], image_credit=None, image_source_url=None,
                   names: Optional[Dict[str, str]] = None, original: bool = False, figures=None, hosts=(),
-                  brief_links: Optional[List[str]] = None) -> str:
+                  brief_links: Optional[List[str]] = None, gallery: Optional[str] = None) -> str:
     body = embed_figures(strip_media(draft_html), figures or [])
     if original and brief_links is not None:   # footer lists every brief link (publisher names), reachable or not
         links = [(u, display_name(u, None, names)) for u in brief_links]
-        foot = sources_line(links, image_credit, image_source_url, original=True)
+        foot = sources_line(links, image_credit, image_source_url, original=True, gallery=gallery)
     else:
-        foot = sources_footer(sources, image_credit, image_source_url, names=names, original=original)
+        foot = sources_footer(sources, image_credit, image_source_url, names=names, original=original, gallery=gallery)
     return sanitize_html(body + foot, hosts)
 
 
@@ -353,6 +355,7 @@ def _has_phrase(haystack: str, kw: str) -> bool:
 
 
 def build_payload(cfg, article, media, status) -> Dict[str, Any]:
+    from . import gallery
     topic, draft = article["topic"], article["draft"]
     sources = topic["sources"]
     ext = article_ext_id(topic)
@@ -361,6 +364,7 @@ def build_payload(cfg, article, media, status) -> Dict[str, Any]:
     content = build_content(draft["html"], sources, media.get("image_credit"), media.get("image_source_url"),
                            names=cfg.get("publisher_names"), original=original, figures=media.get("figures"),
                            hosts=cdn_hosts(cfg),
+                           gallery=gallery.credit_text(media.get("gallery_credits") or [], media.get("image_credit")) if media.get("galleryImages") else None,
                            brief_links=[s["url"] for s in sources if s.get("from_brief")] if original else None)
     seo = draft["seo"]
     payload = {
@@ -377,6 +381,8 @@ def build_payload(cfg, article, media, status) -> Dict[str, Any]:
     }
     if media.get("imageKey"):
         payload["imageKey"] = media["imageKey"]
+    if media.get("galleryImages"):
+        payload["galleryImages"] = gallery.payload_value(media["galleryImages"])   # JSON array string of image keys (ArticleRequest.galleryImages)
     if media.get("youtubeLink"):
         payload["youtubeLink"] = media["youtubeLink"]
     return payload
@@ -457,14 +463,10 @@ def parse_line(line) -> Tuple[List[Tuple[str, str]], Optional[Dict[str, Optional
             if node.find_parent("a") is not None:
                 continue
             t = str(node)
-            if " · " in t:
-                seg = t.rsplit(" · ", 1)[1]
-            elif prev_sep:
-                seg = t
-            else:
-                seg = ""
-            if credit is None and re.match(r"\s*(?:Photo|Poster|Image|Representative image|Illustration)", seg):
-                credit = {"text": re.sub(r"\s*[–-]\s*$", "", seg.strip()).strip(), "url": None, "label": None}
+            segs = t.split(" · ") if prev_sep else t.split(" · ")[1:]
+            for seg in segs:
+                if credit is None and re.match(r"\s*(?:Photo|Poster|Image|Representative image|Illustration)", seg):
+                    credit = {"text": re.sub(r"\s*[–-]\s*$", "", seg.strip()).strip(), "url": None, "label": None}
             if t.strip():
                 prev_sep = t.rstrip().endswith("·")
         elif isinstance(node, Tag) and node.name == "a" and node.get("href"):
@@ -473,6 +475,12 @@ def parse_line(line) -> Tuple[List[Tuple[str, str]], Optional[Dict[str, Optional
             else:
                 credit["url"], credit["label"] = node["href"], " ".join(node.get_text(" ").split())
     return links, credit
+
+
+def parse_gallery_credit(line) -> Optional[str]:
+    """The optional ' · Gallery: A; B' segment of a p.pmst-sources-line (None when absent)."""
+    m = re.search(r" · Gallery: (.+)$", " ".join(line.get_text(" ").split()).replace(" · ", " · "))
+    return m.group(1).strip() if m else None
 
 
 def figures_check(content: str, hosts) -> Optional[str]:
@@ -594,6 +602,7 @@ def gate_check(cfg: Dict[str, Any], article: Dict[str, Any], decisions: Dict[str
 
 
 def prepare_media(cfg, article, media):
+    from . import gallery
     """Validate optional media before building the pending article."""
     clean = dict(media)
     notes = clean["image_notes"] = list(media.get("image_notes") or [])
@@ -646,6 +655,15 @@ def prepare_media(cfg, article, media):
             key, figures = None, []
     if not key and not figures and len(notes) > len(media.get("image_notes") or []):
         clean.update(image_credit=None, image_source_url=None, image_source="none")
+    gk = media.get("galleryImages")
+    if gk:
+        good = gallery.valid_keys(gk)
+        if good and len(good) == len(gk) and len(good) <= int(gallery.setting(cfg, "gallery_max_images")):
+            clean["galleryImages"] = good
+        else:
+            notes.append("gallery: invalid keys; posting without a gallery")
+            clean.pop("galleryImages", None)
+            clean.pop("gallery_credits", None)
     clean.update(imageKey=key, figures=figures)
     return clean
 
@@ -653,6 +671,8 @@ def prepare_media(cfg, article, media):
 def drop_media(item, reason):
     item["image_notes"].append(f"image: {reason}")
     item.update(imageKey=None, figures=[], image_credit=None, image_source_url=None, image_source="none")
+    item.pop("galleryImages", None)
+    item.pop("gallery_credits", None)
 
 
 def publish_all(ctx, api=None, env=None) -> Dict[str, Any]:
@@ -737,7 +757,7 @@ def publish_all(ctx, api=None, env=None) -> Dict[str, Any]:
         meta = {"external_id": ext, "status": status, "quality_score": article["verification"]["quality_score"],
                 "claims_verified": article["verification"]["claims_verified"], "flags": article["verification"]["flags"],
                 "image_notes": item["image_notes"], "image_source": item.get("image_source", "none"),
-                "image_credit": item.get("image_credit")}
+                "image_credit": item.get("image_credit"), "gallery": item.get("gallery")}
         if ctx.dry_run:
             (ctx.run_dir / f"preview_{slug}.html").write_text(preview_html(payload, meta), encoding="utf-8")
             results.append({"topic": topic["topic"], "result": "dry_run", "slug": slug, **meta})

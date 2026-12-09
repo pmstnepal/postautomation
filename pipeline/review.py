@@ -1350,7 +1350,7 @@ def image_plan(art: Dict[str, Any], rec: Optional[Dict[str, Any]], content: str)
     return {"action": "none", "reason": "no credit on record; the image is left as published"}
 
 
-def set_footer_credit(content: str, credit: Optional[str], names: Optional[Dict[str, str]] = None) -> Optional[str]:
+def set_footer_credit(content: str, credit: Optional[str], names: Optional[Dict[str, str]] = None, gallery: Optional[str] = None) -> Optional[str]:
     """Rebuild the compact sources line with the SAME links and a (new) credit; None when the footer cannot be rebuilt safely."""
     foot = parse_footer(content or "")
     line = BeautifulSoup(content, "lxml").select_one("section.pmst-sources p.pmst-sources-line")
@@ -1361,7 +1361,8 @@ def set_footer_credit(content: str, credit: Optional[str], names: Optional[Dict[
     if len(pat.findall(content)) != 1:
         return None
     links = [(s["url"], publisher.display_name(s["url"], s["label"], names)) for s in foot["sources"]]
-    return pat.sub(lambda _m: publisher.sources_line(links, credit, original=original), content, count=1)
+    gal = gallery if gallery is not None else (publisher.parse_gallery_credit(line) if line is not None else None)   # keep the optional gallery credits
+    return pat.sub(lambda _m: publisher.sources_line(links, credit, original=original, gallery=gal), content, count=1)
 
 
 def regenerate_image(env: "ReviewEnv", art: Dict[str, Any], srcs: List[Dict[str, Any]], rec: Optional[Dict[str, Any]]) -> Dict[str, Any]:

@@ -1,7 +1,7 @@
 """Re-image published / pending BOT posts with the NEW image chain (owner 2026-12-08 night): YouTube thumbnail for trailer / release topics, else the source article's
 main image with "Photo: <photographer> / <publisher>", else Codex illustration / theme; rendered as the 1080x1080 square with the article's CURRENT title.
 
-    python -m pipeline.reimage --target prod --ids <id,id> [--apply] [--include-pending]
+    python -m pipeline.reimage --target prod --ids <id,id> [--apply] [--include-pending] [--gallery]
 
 Default = PREVIEW: nothing is uploaded or changed; the rendered PNG + chosen source + credit are saved to <image_review_dir>/<date>/<slug>/reimage-preview.png and a
 table is printed. --apply: re-GET and compare the reviewHash, upload the previewed image, PUT {title, slug, content (footer credit updated when it can be rebuilt),
@@ -18,7 +18,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from PIL import Image
 
-from . import codex_images, config as cfgmod, media, review, source_gatherer
+from . import codex_images, config as cfgmod, gallery as gallerymod, media, review, source_gatherer, source_images
 
 log = logging.getLogger("pipeline.reimage")
 ROOT = Path(__file__).resolve().parent.parent
@@ -80,6 +80,61 @@ def preview_one(cfg: Dict[str, Any], art: Dict[str, Any], topic: Dict[str, Any],
     return dict(meta, size=Image.open(png).size, status="preview", folder=str(folder))
 
 
+def gallery_preview(cfg: Dict[str, Any], art: Dict[str, Any], topic: Dict[str, Any], fetch_bytes: Callable, review_dir: Path, now: datetime) -> Dict[str, Any]:
+    """Optional gallery from the post's footer sources (their pages are fetched by build_topic): >= gallery_min_images good extra images, else none."""
+    row = {"id": art["id"], "slug": art.get("slug"), "reviewHash": art.get("reviewHash"), "title": art.get("title")}
+    if str(art.get("galleryImages") or "").strip() not in ("", "[]", "null"):
+        return dict(row, status="skipped: the post already has a gallery", gallery_count=0)
+    notes: List[str] = []
+    feat = source_images.find(cfg, topic, fetch_bytes, media.MAX_FETCH_BYTES, notes)   # what the featured image normally is -> excluded
+    found = gallerymod.find(cfg, topic, fetch_bytes, media.MAX_FETCH_BYTES, feat["image"] if feat else None, feat["image_url"] if feat else None)
+    items = found["items"]
+    if not items:
+        return dict(row, status="no gallery: " + ("; ".join(found["skipped"][-1:]) or "no extra images"), gallery_count=0, skipped=found["skipped"])
+    folder = review_dir / now.strftime("%Y-%m-%d") / (art.get("slug") or "post") / "gallery"
+    folder.mkdir(parents=True, exist_ok=True)
+    paths = []
+    for n, it in enumerate(items, 1):
+        pth = folder / f"{n}.jpg"
+        it["image"].convert("RGB").save(pth, "JPEG", quality=88)
+        paths.append(str(pth))
+    credits = [it["credit"] for it in items]
+    (folder / "gallery-preview.json").write_text(json.dumps({"credits": credits, "paths": paths}, ensure_ascii=False, indent=1), encoding="utf-8")
+    return dict(row, status="preview", gallery_count=len(items), credits=credits, paths=paths, skipped=found["skipped"], folder=str(folder))
+
+
+def gallery_apply(cfg: Dict[str, Any], api: Any, art: Dict[str, Any], row: Dict[str, Any], media_cdn: Optional[str], fetch_bytes: Callable,
+                  sleep: Callable) -> Dict[str, Any]:
+    fresh = api.get_article_by_id(art["id"])
+    if fresh.get("reviewHash") != art.get("reviewHash"):
+        return dict(row, status="stopped: the article changed since the preview (reviewHash differs)")
+    keys, credits = [], []
+    for pth, cr in zip(row["paths"], row["credits"]):
+        try:
+            data, ctype, ext = media.prepare_upload(Image.open(pth).convert("RGB"), default_fmt="JPEG")
+            key = media.raw_key_to_media_key(api.upload_media(f"pmst-gallery{ext}", ctype, data))
+            if media.wait_until_ready(media_cdn, key, float(cfg["image_poll_interval_s"]), float(cfg["image_poll_timeout_s"]), fetch_bytes, sleep):
+                keys.append(key)
+                credits.append(cr)
+        except Exception as e:
+            log.info("gallery image skipped: %s", e)
+    if len(keys) < int(gallerymod.setting(cfg, "gallery_min_images")):
+        return dict(row, status="skipped: fewer than the minimum gallery images were ready (post unchanged)")
+    content = fresh.get("content") or ""
+    foot = review.parse_footer(content)
+    text = gallerymod.credit_text(credits, foot.get("image_credit"))
+    nc = review.set_footer_credit(content, foot.get("image_credit"), cfg.get("publisher_names"), gallery=text) if foot.get("present") else None
+    if nc is None:
+        return dict(row, status="skipped: footer cannot be rebuilt to credit the gallery (post unchanged)")
+    api.put_article(art["id"], {"title": fresh.get("title"), "slug": fresh.get("slug"), "content": nc, "galleryImages": gallerymod.payload_value(keys)})   # never the status
+    after = api.get_article_by_id(art["id"])
+    if str(after.get("status")) != str(fresh.get("status")):
+        return dict(row, status=f"FAILED: status changed {fresh.get('status')} -> {after.get('status')} (check the post)")
+    if gallerymod.valid_keys(json.loads(after.get("galleryImages") or "[]")) != keys:
+        return dict(row, status="FAILED: galleryImages after the PUT differs (the API ignored it?)")
+    return dict(row, status="applied", gallery_count=len(keys))
+
+
 def apply_one(cfg: Dict[str, Any], api: Any, art: Dict[str, Any], row: Dict[str, Any], media_cdn: Optional[str], fetch_bytes: Callable,
               sleep: Callable) -> Dict[str, Any]:
     fresh = api.get_article_by_id(art["id"])
@@ -106,7 +161,7 @@ def apply_one(cfg: Dict[str, Any], api: Any, art: Dict[str, Any], row: Dict[str,
 def reimage(cfg: Dict[str, Any], api: Any, ids: List[str], apply: bool = False, include_pending: bool = False, root: Path = ROOT,
             media_cdn: Optional[str] = None, fetch_bytes: Callable = source_gatherer.fetch_bytes, fetch_page: Callable = source_gatherer.fetch_html,
             yt_key: Optional[str] = None, review_dir: Optional[Path] = None, now: Optional[datetime] = None,
-            sleep: Callable = lambda s: None) -> List[Dict[str, Any]]:
+            sleep: Callable = lambda s: None, gallery: bool = False) -> List[Dict[str, Any]]:
     now = now or datetime.now()
     review_dir = review_dir or Path(cfg.get("image_review_dir") or codex_images.DEFAULT_REVIEW_DIR)
     hist = load_history(root)
@@ -126,6 +181,12 @@ def reimage(cfg: Dict[str, Any], api: Any, ids: List[str], apply: bool = False, 
                 rows.append(dict(row, status="skipped: not a bot post (users' posts are never edited)"))
                 continue
             topic = build_topic(cfg, art, history_for(hist, art), fetch_page)
+            if gallery:
+                res = gallery_preview(cfg, art, topic, fetch_bytes, review_dir, now)
+                if apply and res.get("status") == "preview":
+                    res = gallery_apply(cfg, api, art, res, media_cdn, fetch_bytes, sleep)
+                rows.append(res)
+                continue
             res = preview_one(cfg, art, topic, fetch_bytes, fetch_page, yt_key, review_dir, now)
             if apply:
                 res = apply_one(cfg, api, art, res, media_cdn, fetch_bytes, sleep)
@@ -138,6 +199,9 @@ def reimage(cfg: Dict[str, Any], api: Any, ids: List[str], apply: bool = False, 
 def table(rows: List[Dict[str, Any]]) -> str:
     out = ["id | slug | origin | credit | size | status"]
     for r in rows:
+        if "gallery_count" in r:
+            out.append(f"{r.get('id')} | {r.get('slug')} | gallery x{r['gallery_count']} | {'; '.join(r.get('credits') or [])} | - | {r.get('status')}")
+            continue
         out.append(f"{r.get('id')} | {r.get('slug')} | {r.get('origin')} | {r.get('credit')} | {'x'.join(map(str, r['size'])) if r.get('size') else '-'} | {r.get('status')}")
     return "\n".join(out)
 
@@ -148,6 +212,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--ids", required=True, help="comma-separated article ids")
     ap.add_argument("--apply", action="store_true", help="upload and PUT (default: preview only)")
     ap.add_argument("--include-pending", action="store_true")
+    ap.add_argument("--gallery", action="store_true", help="add an optional photo gallery from the post's sources (only when >= gallery_min_images good extra images exist)")
     ap.add_argument("--set", dest="sets", action="append", default=[], metavar="KEY=VALUE")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -166,7 +231,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         ykey = youtube_key()
     except Exception:
         ykey = None
-    rows = reimage(cfg, api, ids, apply=args.apply, include_pending=args.include_pending, media_cdn=t.get("media_cdn"), yt_key=ykey)
+    rows = reimage(cfg, api, ids, apply=args.apply, include_pending=args.include_pending, media_cdn=t.get("media_cdn"), yt_key=ykey, gallery=args.gallery)
     print(table(rows))
     return EXIT_FAIL if any(str(r.get("status", "")).startswith("FAILED") for r in rows) else EXIT_OK
 

@@ -22,7 +22,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from . import cards, promo, source_policy, yt_embed
 from .common import external_id, registrable_domain
-from . import codex_images, imgguard, photo_fit, source_images
+from . import codex_images, gallery, imgguard, photo_fit, source_images
 from .source_gatherer import fetch_bytes, fetch_html
 
 log = logging.getLogger(__name__)
@@ -522,6 +522,19 @@ def process_brief_images(cfg, article, brief, api, dry_run, fetch, media_cdn, sl
     return True
 
 
+def _gallery(cfg, topic, result, api, dry_run, fetch, media_cdn, sleep, clock, feat_pil, feat_url, yt, feat_yt) -> None:
+    """Optional gallery from already-fetched sources only (see gallery.py); never blocks, never raises."""
+    def upload(im):
+        data, ctype, ext = prepare_upload(im, default_fmt="JPEG")
+        key = raw_key_to_media_key(api.upload_media(f"pmst-gallery{ext}", ctype, data))
+        ok = wait_until_ready(media_cdn, key, float(cfg["image_poll_interval_s"]), float(cfg["image_poll_timeout_s"]), fetch, sleep, clock)
+        return key if ok else None
+    try:
+        gallery.add(cfg, topic, result, api, dry_run, fetch, MAX_FETCH_BYTES, feat_pil, feat_url, yt, feat_yt, upload)
+    except Exception as e:
+        result["gallery"] = {"count": 0, "credits": [], "skipped": [f"gallery error: {type(e).__name__}"], "status": "none"}
+
+
 def process_article(cfg: Dict[str, Any], article: Dict[str, Any], api=None, dry_run: bool = True,
                     fetch: Callable = fetch_bytes, media_cdn: Optional[str] = None,
                     sleep: Callable = time.sleep, clock: Callable = time.monotonic, root=None, out_dir=None,
@@ -561,6 +574,7 @@ def process_article(cfg: Dict[str, Any], article: Dict[str, Any], api=None, dry_
         hard = source_policy.is_hard(cfg, topic)   # hard news: a designed card only (no promo, no photos of people/events)
         base = {"headline": str(draft.get("title") or topic["topic"]), "category": topic.get("category", "")}
         origin, cand, img, layout, data_ = "card", {"credit": None, "page_url": None}, None, "default", dict(base)
+        feat_pil, feat_url, feat_yt = None, None, False
         # 1. trailer / song / release topics: the OFFICIAL YouTube thumbnail of the official-channel video (maxresdefault, then hqdefault)
         try:
             release = yt and not hard and source_images.is_release_topic(topic)
@@ -575,6 +589,7 @@ def process_article(cfg: Dict[str, Any], article: Dict[str, Any], api=None, dry_
                     if im is not None:
                         layout, data_ = "photo", {"photo": im, "credit": f"Image: {yt.get('channel') or 'official channel'} / YouTube"}
                         origin, cand = "youtube", {"credit": data_["credit"], "page_url": yt.get("url")}
+                        feat_pil, feat_url, feat_yt = im, info["image_url"], True
                         break
                 except Exception as e:
                     notes.append(f"image: YouTube thumbnail failed ({type(e).__name__})")
@@ -586,6 +601,7 @@ def process_article(cfg: Dict[str, Any], article: Dict[str, Any], api=None, dry_
                     cand = {"credit": si["credit"], "page_url": si["page_url"]}
                     layout, data_ = "photo", {"photo": si["image"], "credit": si["credit"]}
                     origin = "source_image"
+                    feat_pil, feat_url = si["image"], si["image_url"]
             except Exception as e:
                 notes.append(f"image: source image unavailable ({type(e).__name__})")
         # 1c. CODEX ILLUSTRATION (B, publishable): entertainment / sports / soft news only, never hard news; any failure -> next step
@@ -720,6 +736,7 @@ def process_article(cfg: Dict[str, Any], article: Dict[str, Any], api=None, dry_
         if dry_run or api is None:
             result.update(image_source=origin, image_credit=credit, image_source_url=cand["page_url"],
                           upload="skipped (dry run)")
+            _gallery(cfg, topic, result, api, dry_run, fetch, media_cdn, sleep, clock, feat_pil, feat_url, yt, feat_yt)
             return result
         raw_key = api.upload_media(f"pmst-{origin}{ext}", ctype, data)
         image_key = raw_key_to_media_key(raw_key)
@@ -732,6 +749,8 @@ def process_article(cfg: Dict[str, Any], article: Dict[str, Any], api=None, dry_
             log.warning("image for %r not ready on the CDN; posting without image (%s)", topic["topic"], image_key)
             result.update(image_source="image_pending", pending_image_key=image_key)
             notes.append("image: upload is not ready on the CDN; posting without a featured image")
+        if ready:
+            _gallery(cfg, topic, result, api, dry_run, fetch, media_cdn, sleep, clock, feat_pil, feat_url, yt, feat_yt)
     except Exception as e:  # the image is optional; never fail the article for it
         log.warning("image skipped for %r: %s", topic["topic"], e)
         result["image_error"] = str(e)

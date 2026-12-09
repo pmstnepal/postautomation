@@ -226,6 +226,11 @@ media_groups:                     # outlets under common ownership count as ONE 
   ratopati: [ratopati.com, english.ratopati.com]
   himalayan: [thehimalayantimes.com]
   gorkhapatra: [risingnepaldaily.com, gorkhapatraonline.com]   # state-owned Gorkhapatra Corporation
+gallery_enabled: true              # OPTIONAL photo gallery (owner 2026-12-09): only from images already fetched for this post; the featured image is the default flow
+gallery_min_images: 2              # fewer good extra images -> no gallery
+gallery_max_images: 6
+gallery_min_width: 600
+gallery_max_fetches_per_post: 8    # image downloads only; no new searches / page fetches
 codex_images: true                # local Codex CLI (ChatGPT login): B illustration (published, soft news only) + A creative (saved for review only)
 codex_images_in_dry_run: false    # dry runs skip Codex unless this is true
 codex_timeout_s: 300
