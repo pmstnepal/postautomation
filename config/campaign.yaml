@@ -198,6 +198,14 @@ google_news_min_interval_s: 1.5
 google_news_retry_after_cap_s: 10
 google_news_max_queries: 16
 google_news_max_gather_queries: 40
+# after an HTTP 429 Google News is skipped for this many minutes, across runs (runs/google_news_state.json)
+google_news_cooldown_minutes: 180
+# Trusted outlet feeds used as SOURCES (not just discovery): matched to each topic by entity/keyword overlap before any Google News search.
+# Only items whose domain is allowlisted for the topic's category count (relevance gate still applies). Probed 2026-12-09: only
+# kathmandupost.com has a feed (himalayantimes, risingnepaldaily, myrepublica: no RSS/blocked); the English discovery feeds above
+# (onlinekhabar, ratopati, nepalitimes, nepallivetoday) are matched too.
+source_feeds:
+  - {url: "https://kathmandupost.com/rss", lang: en, categories: mixed}
 # a topic must be about Nepal / Nepali people / Nepali works (marker in topic, query, keyword or tags; discovery items are Nepal by source)
 nepal_relevance_terms: [nepal, nepali, nepalese, kathmandu, pokhara, lalitpur, bhaktapur, biratnagar, himalaya, everest, sherpa, gurkha, dashain, tihar, nrn, anfa, kollywood nepal, "nepal-us"]
 # a fetched source counts toward the source policy only if it covers the topic (entity present + this share of the topic's terms)

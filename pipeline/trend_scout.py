@@ -467,7 +467,7 @@ def run(ctx, youtube_api_key: Optional[str] = None) -> Dict[str, Any]:
     errors: List[str] = []
     counts: Dict[str, Any] = {}
     discovery: Dict[str, Any] = {}
-    GNEWS.configure(ctx.cfg)
+    GNEWS.configure(ctx.cfg, ctx.root / "runs" / "google_news_state.json")
     from .common import scaled_gnews_cap
     lim_ = category_limits(ctx.cfg)
     n_req = sum(lim_.values()) if lim_ else int(ctx.cfg.get("max_articles_per_run", 3))

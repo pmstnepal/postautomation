@@ -674,6 +674,46 @@ def fetch_link_sources(urls, cfg: Dict[str, Any], allow, fetch=fetch_html, requi
     return out
 
 
+def mostly_devanagari(text: str) -> bool:
+    letters = [c for c in text if c.isalpha()]
+    return len(letters) >= 40 and sum(1 for c in letters if "ऀ" <= c <= "ॿ") / len(letters) > 0.5
+
+
+def feed_matches(topic: Dict[str, Any], pool: List[Dict[str, Any]], cfg: Dict[str, Any], allow: Dict[str, int]) -> List[str]:
+    """URLs of trusted-outlet feed items (discovery items + `source_feeds`) about the same story as `topic`: allowlisted for the topic's
+    category, headline shares a named entity and >= 2 distinctive terms with the topic, or is a near-duplicate headline.
+    Pure matching; the relevance gate runs again on the fetched article."""
+    cat = topic.get("category")
+    ents = set(relevance.entities(topic))
+    terms = set(relevance.distinctive_terms(topic))
+    out: List[tuple] = []
+    for c in pool:
+        u = c.get("url") or ""
+        if not u or source_policy.evidence_tier(u, cfg, cat, allow) is None:
+            continue
+        text = str(c.get("text") or "")
+        words = set(relevance.normalize(text).split())
+        shared_e = ents & set(relevance.entities({"topic": text}))
+        shared_t = terms & words
+        sim = syndication.title_similarity(text, str(topic.get("topic") or ""))
+        if (shared_e and len(shared_t) >= 2) or sim >= 0.5:
+            out.append((-(len(shared_e) * 3 + len(shared_t)) - sim, u))
+    out.sort(key=lambda x: x[0])
+    return list(dict.fromkeys(u for _s, u in out))[:8]
+
+
+def source_feed_items(cfg: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Items of the configured trusted-outlet feeds (one fetch per feed per run; failures are logged and skipped)."""
+    from . import trend_scout
+    items: List[Dict[str, Any]] = []
+    for f in cfg.get("source_feeds") or []:
+        try:
+            items += trend_scout.discovery_rss(f, int(cfg["recency_hours"]), int(cfg.get("source_feed_max_items", 60)), None)["items"]
+        except Exception as ex:
+            log.warning("source feed %s failed: %s", redact_url(str(f.get("url"))), ex)
+    return items
+
+
 def discovery_seed(t: Dict[str, Any], cfg: Dict[str, Any], allow: Dict[str, int], fetch: Callable = fetch_html, limit: int = 5) -> List[Dict[str, Any]]:
     """The portals' OWN articles behind a discovery topic become source #1 (owner 2026-12-08): every discovery link whose host is trusted FOR THIS CATEGORY
     (base allowlist <= max tier, or the entertainment-tier portals / sports official bodies by their category lists) is fetched through the SSRF-guarded fetch,
@@ -698,6 +738,8 @@ def discovery_seed(t: Dict[str, Any], cfg: Dict[str, Any], allow: Dict[str, int]
         if not s_:
             continue
         covers, why = relevance.source_covers_topic(t, s_, cfg)
+        if not covers and mostly_devanagari(str(s_.get("title") or "") + str(s_.get("text") or "")) and u in set(t.get("own_links") or t.get("discovery_links") or []):
+            covers = True   # the scout built the (English) topic from THIS article's Nepali headline: Latin entities cannot appear in Devanagari text
         if not covers:
             log.info("discovery link %s rejected as irrelevant: %s", registrable_domain(final), why)
             continue
@@ -783,6 +825,7 @@ def run(ctx) -> Dict[str, Any]:
     n_cat: Counter = Counter()
     scout_out = ctx.read("scout")
     scout_cands = list(scout_out.get("candidates") or [])
+    feed_pool = [c for c in scout_cands if str(c.get("source", "")).startswith("discovery:")] + source_feed_items(cfg)
     for t in scout_out["topics"]:
         if limits and n_cat[t.get("category")] >= limits.get(t.get("category"), 0) + 1:   # N + 1: one spare per category
             continue
@@ -794,7 +837,10 @@ def run(ctx) -> Dict[str, Any]:
                 g = gather_brief_topic(ctx, t, cfg, allow, stats, pindex, rejected, seen)
             else:
                 # a discovery link is evidence ONLY when its own domain is already allowlisted (then it is a normal source)
-                seed = discovery_seed(t, cfg, allow, lambda u: fetch_html(u))
+                own = list(t.get("discovery_links") or [])
+                matched = [u for u in feed_matches(t, feed_pool, cfg, allow) if u not in own]
+                # the scout's own links first, then trusted-outlet feed items about the same story (2nd independent source for hard news)
+                seed = discovery_seed(dict(t, own_links=own, discovery_links=own + matched), cfg, allow, lambda u: fetch_html(u), 8)
                 if seed and source_policy.required(cfg, t, seed)[0] > len(seed):   # e.g. soft news with only a tier-2 article: ONE more portal first
                     more = match_discovery(t, scout_cands, [x["url"] for x in seed])
                     if more:
@@ -803,6 +849,7 @@ def run(ctx) -> Dict[str, Any]:
                                  seed=seed or None)
         except Exception as e:  # e.g. Google News RSS unreachable: record and move on
             msg = f"{type(e).__name__}: {redact_url(str(e))}"
+            diag.setdefault("google_news", "unavailable: " + msg)
             log.warning("gather failed for %r: %s", t.get("topic"), msg)
             errors.append({"topic": t.get("topic"), "error": msg})
             dropped.append({"topic": t["topic"], "reason": f"gather error: {msg}"})

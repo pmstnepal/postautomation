@@ -1,0 +1,294 @@
+{
+ "topics": [
+  {
+   "topic": "Nepal Cricket World Cup qualifier playoff against UAE",
+   "search_query": "Nepal UAE World Cup qualifier playoff",
+   "focus_keyword": "Nepal vs UAE cricket",
+   "tags": [
+    "Nepal cricket",
+    "World Cup qualifier",
+    "UAE",
+    "sports"
+   ],
+   "category": "sports",
+   "category_fit": 0.9,
+   "topic_class": "events",
+   "score": 80.0,
+   "reason": "Major Nepal sports fixture with multiple sources.",
+   "youtube": null,
+   "discovered_via": [],
+   "discovery_links": []
+  },
+  {
+   "topic": "Nepal vs Uganda World Cup qualifier playoff",
+   "search_query": "Nepal Uganda cricket World Cup qualifier",
+   "focus_keyword": "Nepal vs Uganda cricket",
+   "tags": [
+    "Nepal cricket",
+    "Uganda",
+    "World Cup qualifier",
+    "sports"
+   ],
+   "category": "sports",
+   "category_fit": 0.85,
+   "topic_class": "events",
+   "score": 74.0,
+   "reason": "Nepal's playoff match reported by multiple outlets.",
+   "youtube": null,
+   "discovered_via": [],
+   "discovery_links": []
+  },
+  {
+   "topic": "Nepal flood survivors and missing death toll",
+   "search_query": "Nepal floods death toll aid",
+   "focus_keyword": "Nepal flood death toll",
+   "tags": [
+    "Nepal floods",
+    "disaster",
+    "relief",
+    "Americans"
+   ],
+   "category": "nepal-news",
+   "category_fit": 0.8,
+   "topic_class": "disaster",
+   "score": 72.0,
+   "reason": "Major disaster with multiple sources, high diaspora relevance.",
+   "youtube": null,
+   "discovered_via": [],
+   "discovery_links": []
+  },
+  {
+   "topic": "Nepal Tunnel 26 disaster film bookings reopen",
+   "search_query": "Tunnel 26 Nepali movie release",
+   "focus_keyword": "Tunnel 26 Nepali movie",
+   "tags": [
+    "Nepali movie",
+    "Tunnel 26",
+    "Nepali cinema",
+    "entertainment"
+   ],
+   "category": "entertainment",
+   "category_fit": 0.85,
+   "topic_class": "culture",
+   "score": 70.0,
+   "reason": "Nepali film with trusted link; rescheduled release and bookings open.",
+   "youtube": null,
+   "discovered_via": [
+    "artistkhabar.com"
+   ],
+   "discovery_links": [
+    "https://artistkhabar.com/content/41135/"
+   ]
+  },
+  {
+   "topic": "Nepali actor Prabhat Pal Thakuri and Smarika Dhakal wedding",
+   "search_query": "Prabhat Pal Thakuri Smarika Dhakal wedding",
+   "focus_keyword": "Prabhat Pal Thakuri wedding",
+   "tags": [
+    "Nepali actor",
+    "Nepali celebrities",
+    "wedding",
+    "Nepali entertainment"
+   ],
+   "category": "entertainment",
+   "category_fit": 0.7,
+   "topic_class": "culture",
+   "score": 62.0,
+   "reason": "Nepali celebrity wedding reported by trusted source; light entertainment, not gossip-only.",
+   "youtube": null,
+   "discovered_via": [
+    "thuloparda.com"
+   ],
+   "discovery_links": [
+    "https://www.thuloparda.com/news/nepali-cinema/prabhat-pal-thakuri-smarika-dhakal-wedding/"
+   ]
+  },
+  {
+   "topic": "Nepal vs Maldives Nepal A cricket match",
+   "search_query": "Nepal A vs Maldives cricket match",
+   "focus_keyword": "Nepal A vs Maldives",
+   "tags": [
+    "Nepal A cricket",
+    "Maldives",
+    "cricket",
+    "sports"
+   ],
+   "category": "sports",
+   "category_fit": 0.7,
+   "topic_class": "events",
+   "score": 60.0,
+   "reason": "Trending Nepal cricket match query.",
+   "youtube": null,
+   "discovered_via": [],
+   "discovery_links": []
+  },
+  {
+   "topic": "Balendra Shah meets Indian minister Gadkari on bilateral ties",
+   "search_query": "Balendra Shah Gadkari Nepal India ties",
+   "focus_keyword": "Balendra Shah Nepal India",
+   "tags": [
+    "Nepal politics",
+    "Balendra Shah",
+    "India Nepal",
+    "diplomacy"
+   ],
+   "category": "nepal-news",
+   "category_fit": 0.75,
+   "topic_class": "politics",
+   "score": 60.0,
+   "reason": "Nepal PM diplomatic news; hard politics class.",
+   "youtube": null,
+   "discovered_via": [
+    "thuloparda.com"
+   ],
+   "discovery_links": [
+    "https://www.thuloparda.com/business-parda/pm-balen-shah-most-private-sector-friendly-government-infrastructure-summit/"
+   ]
+  },
+  {
+   "topic": "Nepali movie Sindure Jatra weak box office turnout",
+   "search_query": "Nepali movie box office Sindure Jatra",
+   "focus_keyword": "Nepali movie box office",
+   "tags": [
+    "Nepali cinema",
+    "box office",
+    "Sindure Jatra",
+    "entertainment"
+   ],
+   "category": "entertainment",
+   "category_fit": 0.7,
+   "topic_class": "culture",
+   "score": 58.0,
+   "reason": "Nepali film industry trend with trusted link.",
+   "youtube": null,
+   "discovered_via": [
+    "artistkhabar.com"
+   ],
+   "discovery_links": [
+    "https://artistkhabar.com/content/41127/"
+   ]
+  }
+ ],
+ "discovery_candidates": [
+  {
+   "source": "discovery:english.onlinekhabar.com",
+   "text": "Harka Sampang says death threats go unpunished despite informing Home Minister - Biratnagar, December 9 Shram Sanskriti Party Chairperson Harka Sampang has expressed dissatisfaction with the working style of the government led by Balendra Sh",
+   "url": "https://english.onlinekhabar.com/harka-sampang-says-death-threats-go-unpunished-despite-informing-home-minister.html",
+   "category_hint": "mixed"
+  },
+  {
+   "source": "discovery:english.ratopati.com",
+   "text": "CPN (UML) Koshi Province Committee Urges CM Karki to Implement Power-Sharing Agreement - Biratnagar. The Koshi Province Committee of the Communist Party of Nepal (UML) has formally sent a letter to the leader...",
+   "url": "http://english.ratopati.com/story/90211/uml-sends-formal-letter-to-chief-minister-karki-to-pave-way",
+   "category_hint": "mixed"
+  },
+  {
+   "source": "discovery:nepalitimes.com",
+   "text": "Aloft Road to Give - Aloft by Marriott Kathmandu Thamel successfully organized Road to Give 2026 on 6 December, bringing together guests, associates, partners and…",
+   "url": "https://nepalitimes.com/aloft-road-to-give-1",
+   "category_hint": "mixed"
+  },
+  {
+   "source": "discovery:thuloparda.com",
+   "text": "बौद्धिक अपाङ्गता भएका कलाकारहरूको इम्प्रोभ नाटक ‘नौरङ्गी डाँफे’ मञ्चन हुँदै - काठमाडौं । बौद्धिक अपाङ्गता भएका कलाकारहरूको सिर्जना र जीवनकथामा आधारित इम्प्रोभाइजेसनल नाटक ‘नौरङ्गी डाँफे’ मञ्चन हुने भएको छ। आर्मान्डो शैलीमा आधारित यो नाटक ",
+   "url": "https://www.thuloparda.com/sanoparda/naurangi-daphe-improv-play-artists-with-intellectual-disabilities/",
+   "category_hint": "entertainment"
+  },
+  {
+   "source": "discovery:artistkhabar.com",
+   "text": "‘टनेल २६’ को बुकिङ खुल्यो, क्यूएफएक्सले दियो २७ शो - काठमाण्डौं । अन्तिम समयमा प्रदर्शन स्थगित भएको डिजास्टर फिल्म ‘टनेल २६ : द कर्स बिनिथ द माउन्टेन’ को नयाँ प्रदर्शन मिति नजिकिँदै गर्दा बुकिङ खुला गरिएको छ। नेपा",
+   "url": "https://artistkhabar.com/content/41135/",
+   "category_hint": "entertainment"
+  },
+  {
+   "source": "discovery:cinepati.com",
+   "text": "test",
+   "url": "https://cinepati.com/site/public/read/post/1",
+   "category_hint": "entertainment"
+  },
+  {
+   "source": "discovery:english.onlinekhabar.com",
+   "text": "2 workers killed in earth collapse while building gabion wall Dolakha - Kavrepalanchok, December 9 Two workers died after being buried by a landslide while working in Shailung Rural Municipality of Dolakha district. The deceased hav",
+   "url": "https://english.onlinekhabar.com/2-workers-killed-in-earth-collapse-while-building-gabion-wall-dolakha.html",
+   "category_hint": "mixed"
+  },
+  {
+   "source": "discovery:english.ratopati.com",
+   "text": "CPN-UML Leader Jagannath Thapaliya Stresses Timely Local and Provincial Elections - Kathmandu. CPN-UML Bagmati Province Parliamentary Party leader Jagannath Thapaliya has stated that local and provincial elections must be held on...",
+   "url": "http://english.ratopati.com/story/90210/leader-thapaliya-urges-constitutional-rights-and-timely-elections",
+   "category_hint": "mixed"
+  },
+  {
+   "source": "discovery:nepalitimes.com",
+   "text": "Nepal’s rivers need a new social compact - The disasters of 2026 taught us to treat rivers treat rivers as living partners, not just a resource to exploit",
+   "url": "https://nepalitimes.com/nepals-rivers-need-a-new-social-compact",
+   "category_hint": "mixed"
+  },
+  {
+   "source": "discovery:thuloparda.com",
+   "text": "तीन वर्षको प्रेम सम्बन्धपछि अभिनेता प्रभात र स्मारिका भोलि विवाह बन्धनमा बाँधिँदै - अभिनेता प्रभात पाल ठकुरी र अभिनेत्री तथा टिकटकर स्मारिका ढकाल बिहीबार काठमाडौंमा विवाह गर्दैछन्। म्युजिक भिडियोको सुटिङबाट सुरु भएको उनीहरूको प्रेम अब वैवाहिक स",
+   "url": "https://www.thuloparda.com/news/nepali-cinema/prabhat-pal-thakuri-smarika-dhakal-wedding/",
+   "category_hint": "entertainment"
+  },
+  {
+   "source": "discovery:artistkhabar.com",
+   "text": "प्रिजन टरालीको साँगितीक यात्रा, मन पराउँदैछन् दर्शकले गीत - काठमाडौं । नेपाली गीतसंगीतको दुनियामा निरन्तर संघर्ष र मिहिनत गरिरहेका गायक तथा संगीतकार प्रिजन टरालीका गीतलाई दर्शकले मन पराइरहेका छन् । उनी हरेश नखानी र नआत्त",
+   "url": "https://artistkhabar.com/content/41130/",
+   "category_hint": "entertainment"
+  },
+  {
+   "source": "discovery:cinepati.com",
+   "text": "मोरङकी २० वर्षीया निकिता बनिन् मिस नेपाल २०१७ - काठमाडौं, २० जेठ । मिस नेपाल २०१७ को ताज निकिता चन्दकले जितेकी छिन् । शुक्रबार साँझ दरबारमार्ग्स्थित...",
+   "url": "https://cinepati.com/site/public/read/post/222",
+   "category_hint": "entertainment"
+  },
+  {
+   "source": "discovery:english.onlinekhabar.com",
+   "text": "Shashank sole candidate for Nepali Congress president, 1,010 file nominations - Kathmandu, December 9 Dr Shashank Koirala is the only candidate for the post of president at the 15th General Convention of the Nepali Congress’s Deuba faction.",
+   "url": "https://english.onlinekhabar.com/shashank-sole-candidate-for-nepali-congress-president-1010-file-nominations.html",
+   "category_hint": "mixed"
+  },
+  {
+   "source": "discovery:english.ratopati.com",
+   "text": "Improvisational Play 'Naurangi Danfe' Featuring Artists with Intellectual Disabilities to be Staged - Kathmandu. An improvisational play 'Naurangi Danfe' based on the creations and life stories of artists with intellectual disabilities is going...",
+   "url": "http://english.ratopati.com/story/90209/improv-play-naurangi-danfe-by-artists-with-intellectual-disabilities-is-being-staged",
+   "category_hint": "mixed"
+  },
+  {
+   "source": "discovery:nepalitimes.com",
+   "text": "Nepalis make it in Nigeria - The success stories of three Nepalis in Lagos, who say they want to eventually return and invest at home",
+   "url": "https://nepalitimes.com/nepalis-make-it-in-nigeria",
+   "category_hint": "mixed"
+  },
+  {
+   "source": "discovery:thuloparda.com",
+   "text": "प्रधानमन्त्री बालेन शाह: नेपालको इतिहासमै सबैभन्दा बढी निजी क्षेत्रमैत्री सरकार बन्न चाहन्छौँ, आर्थिक कसुरलाई क्रमिक रूपमा गैरअपराधीकरण गर्दै लैजानेछौँ - काठमाडौं । प्रधानमन्त्री बालेन शाहले आफ्नो सरकार नेपालको इतिहासमै सबैभन्दा बढी निजी क्षेत्रमैत्री सरकार बन्न चाहने बताएका छन्। नेपाल पूर्वाधार सम्मेलन २०२६ को उ",
+   "url": "https://www.thuloparda.com/business-parda/pm-balen-shah-most-private-sector-friendly-government-infrastructure-summit/",
+   "category_hint": "entertainment"
+  },
+  {
+   "source": "discovery:artistkhabar.com",
+   "text": "‘पूर्णबहादुरको सारंगी’ को नामले पनि तानिएनन् दर्शक, ‘सिन्दुरे जात्रा’ का शो टन्नै तर हलमा छैनन् दर्शक - काठमाडौँ । नेपाली चलचित्रको व्यापारमा पछिल्लो समय अनौठा दृश्य देखिन थालेका छन्। कुनै चलचित्रको आक्रामक प्रचार हुँदा पनि दर्शक हलसम्म पुगिरहेका छैनन् भने कुनै चल",
+   "url": "https://artistkhabar.com/content/41127/",
+   "category_hint": "entertainment"
+  },
+  {
+   "source": "discovery:cinepati.com",
+   "text": "चलचित्र 'लाल्टिन'को 'विस्की' बोलको गीत सार्वजनिक, जेष्ठ २६ मा हुदैछ प्रर्दशन - जेष्ठ २६ गते प्रर्दशन हुने चलचित्र 'लाल्टिन' टिम यति बेला प्रचारप्रसारको क्रममा रहेको छ । यहि क्रममा...",
+   "url": "https://cinepati.com/site/public/read/post/223",
+   "category_hint": "entertainment"
+  },
+  {
+   "source": "discovery:english.onlinekhabar.com",
+   "text": "17-year-old arrested for raping and murdering 11-year-old girl in Mahottari - Janakpurdham, December 9 Police have arrested a 17-year-old boy on suspicion of raping and murdering an 11-year-old girl in Madhawa Tole of Manarashiswa Municip",
+   "url": "https://english.onlinekhabar.com/17-year-old-arrested-for-raping-and-murdering-11-year-old-girl-in-mahottari.html",
+   "category_hint": "mixed"
+  },
+  {
+   "source": "discovery:english.ratopati.com",
+   "text": "Gagan Thapa Expresses No Interest in Deuba Faction's General Convention - Kathmandu. Nepali Congress President Gagan Thapa has stated that he has no interest, concern, or involvement in the Deuba faction's...",
+   "url": "http://english.ratopati.com/story/90208/deuba-faction-not-interested-in-general-convention-chairman-thapa",
+   "category_hint": "mixed"
+  }
+ ]
+}

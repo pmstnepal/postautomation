@@ -273,20 +273,50 @@ class GoogleNewsLimiter:
         self.last, self.max, self.used, self.phase = 0.0, None, 0, "adhoc"
         self.stopped = False        # the FIRST HTTP 429 of a run stops every further Google News call (discovery feeds carry on)
         self.stats: Dict[str, Dict[str, int]] = {}
+        self.state_path = None      # runs/google_news_state.json: the last 429 survives across runs (cooldown)
+        self.cooldown: Dict[str, Any] = {}
 
-    def configure(self, cfg: Dict[str, Any]) -> None:
+    def _save_429(self) -> None:
+        if not self.state_path:
+            return
+        try:
+            import json
+            from datetime import datetime, timezone
+            self.state_path.parent.mkdir(parents=True, exist_ok=True)
+            self.state_path.write_text(json.dumps({"last_429": datetime.now(timezone.utc).isoformat()}), encoding="utf-8")
+        except Exception as ex:   # never let bookkeeping break a run
+            log.warning("could not write the Google News state: %s", ex)
+
+    def configure(self, cfg: Dict[str, Any], state_path=None) -> None:
         self.min_interval = max(0.0, min(30.0, float(cfg.get("google_news_min_interval_s", 1.5))))
         self.retry_cap = max(0.0, min(60.0, float(cfg.get("google_news_retry_after_cap_s", 10))))
         self.stats = {}
         self.last = 0.0
         self.stopped = False
+        self.state_path, self.cooldown = state_path, {}
+        minutes = float(cfg.get("google_news_cooldown_minutes", 180) or 0)
+        if state_path and minutes > 0:
+            try:
+                import json
+                from datetime import datetime, timezone
+                last = datetime.fromisoformat(json.loads(state_path.read_text(encoding="utf-8"))["last_429"])
+                age = (datetime.now(timezone.utc) - last).total_seconds() / 60
+                if 0 <= age < minutes:
+                    self.stopped = True
+                    self.cooldown = {"active": True, "last_429": last.isoformat(), "minutes_since": round(age, 1),
+                                     "cooldown_minutes": minutes, "note": "Google News skipped: it answered HTTP 429 recently"}
+            except Exception:
+                pass
 
     def begin(self, phase: str, max_queries: Optional[int]) -> None:
         self.phase, self.max, self.used = phase, (None if max_queries is None else max(0, int(max_queries))), 0
         self.stats.setdefault(phase, {"requests": 0, "rate_limited": 0, "retried": 0, "over_cap_skipped": 0})
 
-    def snapshot(self, phase: str) -> Dict[str, int]:
-        return dict(self.stats.get(phase) or {"requests": 0, "rate_limited": 0, "retried": 0, "over_cap_skipped": 0})
+    def snapshot(self, phase: str) -> Dict[str, Any]:
+        d = dict(self.stats.get(phase) or {"requests": 0, "rate_limited": 0, "retried": 0, "over_cap_skipped": 0})
+        if self.cooldown:
+            d["cooldown"] = dict(self.cooldown)
+        return d
 
     def _st(self) -> Dict[str, int]:
         return self.stats.setdefault(self.phase, {"requests": 0, "rate_limited": 0, "retried": 0, "over_cap_skipped": 0})
@@ -317,6 +347,7 @@ class GoogleNewsLimiter:
             st["rate_limited"] += 1
             self.stopped = True
             st["stopped_after_429"] = 1
+            self._save_429()
             ra = (getattr(e.response, "headers", None) or {}).get("Retry-After", "")
             wait = min(self.retry_cap, float(ra)) if str(ra).strip().isdigit() else self.retry_default
             st["retried"] += 1
