@@ -213,6 +213,7 @@ source_relevance_min_ratio: 0.5
 category_counts: null          # set by --counts / --categories+--per-category: {category: posts wanted}; scout/gather/publish cap each category
 per_category: null             # set by --per-category: the scout/gatherer aim for N topics per selected category
 max_candidates: 100
+candidate_share_min_per_category: 6   # reserved scout candidates per requested category: max(this, 4 x its --counts)
 approval_mode: manual        # manual | auto
 auto_publish_threshold: 85
 experiment_start: null       # ISO date; run exits outside [start, end]

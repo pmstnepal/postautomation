@@ -218,6 +218,57 @@ def interleave(groups: List[List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
     return out
 
 
+def item_category(c: Dict[str, Any], term_map: Dict[str, List[str]]) -> str:
+    """The site category an item serves: feed/search hint first, else keyword_map terms ('mixed' feeds), else nepal-news."""
+    h = c.get("category_hint")
+    if h and h != "mixed":
+        return str(h)
+    for cat in ("sports", "entertainment"):
+        if term_map.get(cat) and _matches(c.get("text", ""), term_map[cat]):
+            return cat
+    return "nepal-news"
+
+
+def apply_category_share(out: List[Dict[str, Any]], cfg: Dict[str, Any], limits: Optional[Dict[str, int]],
+                         term_map: Dict[str, List[str]], total: int, report: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Cap `out` (already ranked) at `total`, first reserving slots per REQUESTED category (max(floor, 4 x count)),
+    at most 2/3 of a reserve from one feed; the rest by overall rank. Never exceeds `total`."""
+    if not limits:
+        return out[:total]
+    floor = int(cfg.get("candidate_share_min_per_category", 6))
+    want = {c: max(floor, 4 * int(n)) for c, n in limits.items() if int(n) > 0}
+    if not want:
+        return out[:total]
+    if sum(want.values()) > total:   # scale down proportionally, never above the cap
+        k = total / sum(want.values())
+        want = {c: max(1, int(r * k)) for c, r in want.items()}
+    cats = [item_category(c, term_map) for c in out]
+    chosen: set = set()
+    filled: Dict[str, int] = {}
+    for cat, r in want.items():
+        per_feed_cap = max(1, -(-2 * r // 3))
+        used: Dict[str, int] = {}
+        n = 0
+        for i, c in enumerate(out):
+            if n >= r:
+                break
+            if cats[i] != cat or i in chosen:
+                continue
+            feed = c.get("discovery_host") or c.get("source") or ""
+            if used.get(feed, 0) >= per_feed_cap:
+                continue
+            used[feed] = used.get(feed, 0) + 1
+            chosen.add(i)
+            n += 1
+        filled[cat] = n
+    for i in range(len(out)):
+        if len(chosen) >= total:
+            break
+        chosen.add(i)
+    report["category_share"] = {c: {"reserved": want[c], "filled": filled[c]} for c in want}
+    return [out[i] for i in sorted(chosen)]
+
+
 def collect_candidates(cfg: Dict[str, Any], youtube_api_key: Optional[str] = None,
                        errors: Optional[List[str]] = None,
                        counts: Optional[Dict[str, Any]] = None, discovery: Optional[Dict[str, Any]] = None,
@@ -361,7 +412,19 @@ def collect_candidates(cfg: Dict[str, Any], youtube_api_key: Optional[str] = Non
     counts["merged"] = {"trends": len(trends), "news": len(news), "youtube": len(yt_cands),
                         "per_source_cap": cap, "after_dedupe_and_exclude": len(out),
                         "final": min(len(out), int(cfg["max_candidates"]))}
-    return out[: int(cfg["max_candidates"])]
+    try:
+        from . import source_first
+        ranks = source_first.load_keyword_ranks()
+        common = set(ranks.get("*") or [])
+        term_map = {c: [t for t in (ranks.get(c) or []) if t not in common] for c in ("sports", "entertainment")}
+    except Exception:
+        term_map = {}
+    for c, extra in (cfg.get("category_search_terms") or {}).items():
+        if c in ("sports", "entertainment"):
+            term_map[c] = list(term_map.get(c) or []) + [str(t) for t in extra or []]
+    final = apply_category_share(out, cfg, limits, term_map, int(cfg["max_candidates"]), counts["merged"])
+    counts["merged"]["final"] = len(final)
+    return final
 
 
 INTERNATIONAL_SCREEN = re.compile(r"\b(pope|vatican|pontiff|papal|cardinal|white house|trump|biden|harris|putin|zelensky|ukraine|gaza|israel|hamas|hezbollah|nato|"
