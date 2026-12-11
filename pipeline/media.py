@@ -544,12 +544,16 @@ def process_article(cfg: Dict[str, Any], article: Dict[str, Any], api=None, dry_
     result: Dict[str, Any] = {"topic": topic["topic"], "imageKey": None, "image_credit": None,
                               "image_source_url": None, "image_source": "none",
                               "youtubeLink": (topic.get("youtube") or {}).get("url")}
-    try:   # entertainment only: the official trailer / song (existing youtubeLink field); never blocks the post
+    try:   # source-embedded video first, then (release stories) the official-channel search; never blocks the post
         if not result["youtubeLink"]:
-            yt = yt_embed.find_official(yt_key, cfg, topic, hard=source_policy.is_hard(cfg, topic))
-            if yt:
-                result.update(youtubeLink=yt["url"], youtube_channel=yt["channel"], youtube_title=yt["title"][:120])
-
+            from . import yt_link
+            hard_ = source_policy.is_hard(cfg, topic)
+            found = yt_link.pick(cfg, topic, topic.get("sources") or [], yt_key, hard=hard_, draft_title=str(article.get("draft", {}).get("title") or ""))
+            if found:
+                result.update(youtubeLink=found["url"], youtube_channel=found["channel"], youtube_title=found["title"][:120],
+                              youtube_origin=found.get("origin"))
+                if found.get("official"):
+                    yt = found   # the official thumbnail step may use it (image chain order unchanged)
     except Exception as e:
         log.warning("youtube embed skipped for %r: %s", topic["topic"], e)
     notes = result["image_notes"] = list(cfg.get("_image_config_notes") or [])

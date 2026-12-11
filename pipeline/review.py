@@ -1903,6 +1903,12 @@ def _evaluate(env: ReviewEnv, art: Dict[str, Any], kind: str, rep: Dict[str, Any
             gates.append(gate("never_auto_topic", False, f"the pipeline classified this as hard news ({rec_h.get('topic_class') or 'never-auto term'})"))
     date_probs: List[Dict[str, Any]] = []
     if kind == "human":
+        try:   # advisory only, never edited, never a reason to hold
+            from . import yt_link
+            if not (art.get("youtubeLink") or "").strip() and yt_link.is_release({"topic": art.get("title") or ""}):
+                rep["youtube_note"] = "advisory: this looks like a trailer/song/release post; consider adding the official YouTube link"
+        except Exception:
+            pass
         dg, date_probs = dates_gate(art, kind, [])
         gates.append(dg)
     # BOT posts on a never-auto topic still get the whole check + the usual fixes (owner decision 2026-12-07); they are only
@@ -2268,6 +2274,8 @@ def _act(env: ReviewEnv, art: Dict[str, Any], kind: str, rep: Dict[str, Any]) ->
             _hold(rep, "deferred: article could not be read after the optional image update", record=False)
             rep["deferred"] = True
             return
+    if kind == "bot" and env.enforce:
+        cur = _youtube_step(env, cur, rep)
     if rep.get("no_publish"):
         rep["no_publish_ok"] = True   # only reached when every fix was applied and the after-fix gates passed
         rep["actions"].append({"op": "none", "detail": "never-auto topic: checked and fixed, not published (owner approval needed)"})
@@ -2386,6 +2394,45 @@ def _apply_optional_image(env, cur, rep):
         except Exception as e:
             notes.append(f"image: previous credit could not be restored ({type(e).__name__})")
     return after
+
+
+def _youtube_step(env: ReviewEnv, cur: Dict[str, Any], rep: Dict[str, Any], yt_key: Optional[str] = None,
+                  fetch_bytes: Optional[Callable] = None) -> Dict[str, Any]:
+    """Bot posts only: fill an empty youtubeLink (source embeds first, official-channel search for releases) or clear an unavailable
+    one. A fix, never a hold; any error leaves the article untouched. Returns the (possibly re-read) article."""
+    try:
+        from . import yt_link
+        fb = fetch_bytes or env.fetch_bytes
+        link = (cur.get("youtubeLink") or "").strip()
+        if link:
+            if yt_link.is_available(link, fb) is not False:
+                return cur
+            new, why = "", "youtubeLink cleared: YouTube says the video is unavailable/private"
+        else:
+            if yt_key is None:
+                try:
+                    from .common import youtube_key
+                    yt_key = youtube_key()
+                except Exception:
+                    yt_key = None
+            topic = {"topic": cur.get("title") or "", "search_query": cur.get("seoFocusKeyword") or "", "category": cur.get("category") or ""}
+            hard = bool(rep.get("no_publish")) or source_policy.is_hard(env.cfg, topic)
+            found = yt_link.pick(env.cfg, topic, rep.get("_srcs") or [], yt_key, hard=hard, draft_title=str(cur.get("title") or ""),
+                                 fetch_bytes=fb)
+            if not found:
+                return cur
+            new, why = found["url"], f"youtubeLink added ({found.get('origin')}): {found.get('title', '')[:80]}"
+        fresh = env.api.get_article_by_id(cur["id"])
+        if fresh.get("reviewHash") != cur.get("reviewHash") or str(fresh.get("status")) != "pending":
+            return cur
+        env.api.put_article(cur["id"], {"title": fresh["title"], "slug": fresh["slug"], "content": fresh["content"], "youtubeLink": new})
+        rep["actions"].append({"op": "PUT", "http": 200, "fields": ["youtubeLink"]})
+        rep.setdefault("fixes", []).append({"kind": "youtube", "detail": why})
+        rep["youtube_fix"] = why
+        return env.api.get_article_by_id(cur["id"])
+    except Exception as e:
+        rep["youtube_note"] = f"youtube link step skipped ({type(e).__name__})"
+        return cur
 
 
 def _act_flag(env: ReviewEnv, art: Dict[str, Any], rep: Dict[str, Any]) -> None:

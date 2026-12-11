@@ -467,6 +467,14 @@ def extract_images(url: str, html: str, soup=None) -> List[Dict[str, Any]]:
     return images
 
 
+def _yt_links(html: str) -> list:
+    try:
+        from .yt_link import extract_links
+        return extract_links(html)
+    except Exception:
+        return []
+
+
 def extract_source(url: str, html: str, token_cap: int) -> Optional[Dict[str, Any]]:
     import trafilatura
     text = trafilatura.extract(html, include_comments=False, include_tables=False, favor_precision=True)
@@ -489,6 +497,7 @@ def extract_source(url: str, html: str, token_cap: int) -> Optional[Dict[str, An
         "author": (meta.author if meta and getattr(meta, "author", None) else None),
         "image": image,
         "images": images,
+        "yt_links": _yt_links(html),
         "text": cap_text(text, token_cap),
         "machine_translated": machine_translated,
     }

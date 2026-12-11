@@ -45,9 +45,9 @@ def is_official(item: Dict[str, Any], topic: Dict[str, Any], cfg: Optional[Dict[
 
 
 def find_official(api_key: Optional[str], cfg: Dict[str, Any], topic: Dict[str, Any], search: Optional[Callable] = None,
-                  hard: bool = False) -> Optional[Dict[str, str]]:
+                  hard: bool = False, allow_release: bool = False) -> Optional[Dict[str, str]]:
     """-> {url, videoId, title, channel} or None. Entertainment only, never for hard news, <= YT_MAX_CALLS search calls per run."""
-    if not api_key or hard or topic.get("category") != "entertainment" or not cfg.get("youtube_embed", True):
+    if not api_key or hard or (topic.get("category") != "entertainment" and not allow_release) or not cfg.get("youtube_embed", True):
         return None
     search = search or _search
     ents = relevance.entities(topic)
