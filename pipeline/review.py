@@ -944,6 +944,17 @@ def facts_check(env: ReviewEnv, art: Dict[str, Any], srcs: List[Dict[str, Any]],
     return out
 
 
+def translated_needing_owner(tr: List[Dict[str, Any]], model: Dict[str, Any], gates: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Owner decision 2026-12-11: names/quotes translated from a Nepali source no longer hold a bot post when the independent check
+    passed (every sentence supported, claims + facts gates OK) and every translated name has a close source match ("similar").
+    A name with no match in the sources, an unsupported sentence or a missing/failed check keeps the owner hold (returns the findings)."""
+    cs = (model or {}).get("claims", [])
+    check_ok = bool(cs) and all(c.get("verdict") == "supported" for c in cs)
+    names_ok = all(f["kind"] == "quote" or f.get("match") == "similar" for f in tr)
+    gates_ok = all(g["ok"] for g in gates if g["name"] in ("claims", "facts"))
+    return [] if (tr and check_ok and names_ok and gates_ok) else tr
+
+
 def facts_gate(findings: List[Dict[str, Any]], kind: str) -> Dict[str, Any]:
     if kind == "bot":
         bad = [f for f in findings if f["kind"] != "date" and f["severity"] != "translated"]
@@ -1934,7 +1945,8 @@ def _evaluate(env: ReviewEnv, art: Dict[str, Any], kind: str, rep: Dict[str, Any
                 ff = facts_check(env, chk, srcs)
                 gates.append(facts_gate(ff, kind))
                 tr_ = [f for f in ff if f["severity"] == "translated"]
-                if tr_:   # Nepali-language source: names/quotes are translations, not checkable -> the owner confirms them
+                tr_ = translated_needing_owner(tr_, model, gates)
+                if tr_:   # translated name/quote not matched to a source (or check not clean) -> the owner confirms
                     gates.append(gate("owner_check_names", False, "names/quotes translated from a Nepali source: "
                                       + "; ".join(f["found"][:40] for f in tr_[:4])))
                 rep["fact_findings"] = ff

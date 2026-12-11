@@ -203,6 +203,46 @@ def test_translated_names_make_the_bot_post_wait_for_the_owner():
     assert b == "awaiting_owner" and why.startswith("Needs your check") and "Independent check: 2/2" in why
 
 
+def _tr_findings(match):
+    return [{"kind": "name", "severity": "translated", "match": match, "found": "Chiranjeevi", "where": "content"}]
+
+
+def _gates():
+    return [tr.rv.gate("claims", True, "all 19 sentences supported"), tr.rv.gate("facts", True, "ok")]
+
+
+def _rep(gates, hard=False):
+    return {"decision": "hold", "decision_reason": "x", "gates": gates, "author_type": "bot", "model": {}, "no_publish": True,
+            "no_publish_ok": True, "check_summary": {"supported": 19, "total": 19, "unsupported": [], "contradicted": [], "fixes": []}, "fixes": []}
+
+
+MODEL_OK = {"claims": [{"verdict": "supported", "sentence": "s"}] * 19}
+
+
+def test_translated_names_matched_and_all_supported_do_not_hold():
+    left = tr.rv.translated_needing_owner(_tr_findings("similar"), MODEL_OK, _gates())
+    assert left == []
+    b, _ = tr.rv.bucket_for(None, dict(_rep(_gates()), decision="publish", published=True))
+    assert b != "awaiting_owner"
+
+
+def test_translated_name_unmatched_or_check_failed_still_holds():
+    for fs, model in [(_tr_findings("missing"), MODEL_OK), (_tr_findings("similar"), {"claims": []}),
+                      (_tr_findings("similar"), {"claims": [{"verdict": "unsupported"}]})]:
+        left = tr.rv.translated_needing_owner(fs, model, _gates())
+        assert left
+        g = _gates() + [tr.rv.gate("owner_check_names", False, "x")]
+        b, _ = tr.rv.bucket_for(None, _rep(g))
+        assert b == "awaiting_owner"
+
+
+def test_hard_news_with_translated_names_all_ok_still_awaits_owner():
+    assert tr.rv.translated_needing_owner(_tr_findings("similar"), MODEL_OK, _gates()) == []
+    g = _gates() + [tr.rv.gate("never_auto_topic", False, "hard news")]
+    b, why = tr.rv.bucket_for(None, _rep(g))
+    assert b == "awaiting_owner" and why.startswith("Sensitive topic")
+
+
 # ---- reviewer uses the same policy ---------------------------------------------------------------------------------------------------------------
 
 def loaded(url, tier, text="x " * 40):

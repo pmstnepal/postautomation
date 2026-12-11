@@ -581,12 +581,12 @@ def check_fields(fields: Dict[str, Any], c: Corpus, include_dates: bool = True) 
     findings: List[Dict[str, Any]] = []
     seen = set()
 
-    def add(kind, sev, where, found, expected, msg):
+    def add(kind, sev, where, found, expected, msg, **extra):
         if (kind, found) in seen:
             return
         seen.add((kind, found))
         findings.append({"kind": kind, "severity": sev, "where": where, "found": found, "expected": expected,
-                         "message": msg})
+                         "message": msg, **extra})
 
     texts = {}
     for where, val in fields.items():
@@ -611,7 +611,8 @@ def check_fields(fields: Dict[str, Any], c: Corpus, include_dates: bool = True) 
             if verdict == "variant":
                 add("name", "variant", where, n, exp, f"name {n!r} in {where} is spelled differently in the sources ({exp!r})")
             elif c.nepali and verdict in ("similar", "missing"):   # transliterated from Devanagari: cannot be matched
-                add("name", "translated", where, n, None, f"name {n!r} in {where} is transliterated from a Nepali source: check the spelling")
+                add("name", "translated", where, n, None, f"name {n!r} in {where} is transliterated from a Nepali source: check the spelling",
+                    match=verdict)
             elif verdict == "similar":
                 add("name", "refuse", where, n, exp, f"name {n!r} in {where} is not in the sources (the sources have {exp!r}: "
                     f"possibly a different person, not auto-corrected)")
