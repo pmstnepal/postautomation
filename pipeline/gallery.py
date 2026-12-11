@@ -48,23 +48,47 @@ def near(a: int, b: int, dist: int = 6) -> bool:
     return bin(a ^ b).count("1") <= dist
 
 
+def ahash(img: Image.Image) -> int:
+    """8x8 average hash: robust to resizing/recompression (complements the gradient dHash)."""
+    g = img.convert("L").resize((8, 8), Image.BILINEAR)
+    px = list(g.tobytes())
+    avg = sum(px) / 64.0
+    bits = 0
+    for v in px:
+        bits = (bits << 1) | (1 if v > avg else 0)
+    return bits
+
+
+def fingerprint(img: Image.Image) -> Tuple[int, int]:
+    return dhash(img), ahash(img)
+
+
+def same_picture(a: Tuple[int, int], b: Tuple[int, int]) -> bool:
+    """Perceptual near-duplicate (Flow v3): resized / recompressed / lightly cropped copies of one picture. Either hash very close, or both
+    reasonably close."""
+    dd, da = bin(a[0] ^ b[0]).count("1"), bin(a[1] ^ b[1]).count("1")
+    return dd <= 6 or da <= 3 or (dd <= 10 and da <= 6)
+
+
 def candidates(cfg: Dict[str, Any], topic: Dict[str, Any], featured_url: Optional[str], yt: Optional[Dict[str, Any]],
                featured_is_yt: bool = False) -> List[Dict[str, Any]]:
     """In-article images first, then og/twitter, per source (primary first), from the ALREADY fetched pages; then the YouTube thumbnail."""
     min_w = int(setting(cfg, "gallery_min_width"))
-    out, seen = [], {featured_url} if featured_url else set()
+    def key(u):   # URL dedupe ignores query/fragment (resize parameters)
+        return str(u or "").split("#")[0].split("?")[0]
+    out, seen = [], {key(featured_url)} if featured_url else set()
     for s in topic.get("sources") or []:
         if s.get("from_brief") or not s.get("url"):
             continue
         items = list(s.get("images") or []) + ([{"src": s.get("image"), "alt": "", "caption": ""}] if s.get("image") else [])
         for it in items:
             src = it.get("src")
-            if not src or src in seen or SKIP_SRC.search(src) or DEFAULT_NAME.search(filename_of(src)):
+            if not src or key(src) in seen or SKIP_SRC.search(src) or DEFAULT_NAME.search(filename_of(src)):
                 continue
             w = int(it.get("w") or 0)
             if 0 < w < min_w:
                 continue
-            seen.add(src)
+            seen.add(key(src))
             out.append(dict(it, source=s))
     if yt and yt.get("videoId") and not featured_is_yt:
         out.append({"src": f"https://i.ytimg.com/vi/{yt['videoId']}/maxresdefault.jpg", "alt": "", "caption": "", "youtube": yt})
@@ -77,10 +101,10 @@ def find(cfg: Dict[str, Any], topic: Dict[str, Any], fetch: Callable, max_bytes:
     from .media import load_image
     skipped: List[str] = []
     min_w, mx, mn = int(setting(cfg, "gallery_min_width")), int(setting(cfg, "gallery_max_images")), int(setting(cfg, "gallery_min_images"))
-    hashes: List[int] = []
+    hashes: List[Tuple[int, int]] = []
     if featured is not None:
         try:
-            hashes.append(dhash(featured))
+            hashes.append(fingerprint(featured))
         except Exception:
             pass
     items: List[Dict[str, Any]] = []
@@ -97,8 +121,8 @@ def find(cfg: Dict[str, Any], topic: Dict[str, Any], fetch: Callable, max_bytes:
         if why:
             skipped.append(f"{filename_of(c['src'])[:40]}: {why}")
             continue
-        h = dhash(img)
-        if any(near(h, o) for o in hashes):
+        h = fingerprint(img)
+        if any(same_picture(h, o) for o in hashes):
             skipped.append(f"{filename_of(c['src'])[:40]}: duplicate of another image")
             continue
         hashes.append(h)

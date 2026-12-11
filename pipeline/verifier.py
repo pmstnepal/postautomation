@@ -1,7 +1,7 @@
 """Stage 3b: Haiku verifies each claim against its source and scores quality lenses; score computed in code."""
 import logging
 import re
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from bs4 import BeautifulSoup
 
@@ -182,7 +182,7 @@ def best_sentence(html: str, claim: str):
     return best if score >= 0.6 else None
 
 
-def prune_unsupported(draft: Dict[str, Any], failing: List[Dict[str, Any]]):
+def prune_unsupported(draft: Dict[str, Any], failing: List[Dict[str, Any]], protect_lead: bool = False):
     """Original stories: remove whole sentences whose claim is unsupported by the notes/links. -> (still_failing,
     removed_sentences). Contradicted claims, claims whose sentence cannot be removed safely, and removals above
     MAX_REMOVED_FRACTION of all claims stay failing (the gate then refuses)."""
@@ -192,6 +192,8 @@ def prune_unsupported(draft: Dict[str, Any], failing: List[Dict[str, Any]]):
     for f in failing:
         c = claims[f["index"]] if 0 <= f["index"] < len(claims) else None
         sent = best_sentence(draft.get("html") or "", str(c.get("text", ""))) if (c and f["verdict"] == "unsupported") else None
+        if sent and protect_lead and sent == lead_sentence(draft.get("html") or ""):
+            sent = None   # the lead carries the core fact: never removed, the post is refused instead
         plan.append((f, sent))
     if len([1 for _f, sn in plan if sn]) > MAX_REMOVED_FRACTION * max(len(claims), 1):
         return failing, []
@@ -251,7 +253,7 @@ def uncovered_sentences(draft: Dict[str, Any], limit: int = 12) -> List[str]:
 
 
 def repair_pass(llm, cfg: Dict[str, Any], topic: Dict[str, Any], draft: Dict[str, Any], contested: List[str],
-                uncovered: List[str]):
+                uncovered: List[str], protect: Optional[set] = None):
     """ONE repair call. (a) contested-as-fact sentences: attribute (no new words beyond a small attribution vocabulary) or remove;
     (b) uncovered sentences (no claim entry): supported -> nothing to do, unsupported -> remove, contradicted -> reported.
     The code validates every edit. -> (applied edits, sentence verdicts [{sentence, verdict, removed}])."""
@@ -292,7 +294,7 @@ def repair_pass(llm, cfg: Dict[str, Any], topic: Dict[str, Any], draft: Dict[str
             continue
         sent, verdict = str(u["sentence"]).strip(), u.get("verdict")
         removed = False
-        if verdict == "unsupported":
+        if verdict == "unsupported" and sent not in (protect or set()):
             new = find_remove(draft["html"], sent)
             if new is not None:
                 draft["html"], removed = new, True
@@ -350,6 +352,103 @@ def repair_filler(draft: Dict[str, Any]) -> List[str]:
     return out
 
 
+def lead_sentence(html: str) -> str:
+    """First sentence of the first paragraph (the lead): never removed by a repair, a problem there blocks."""
+    from .review import plain_blocks
+    for blk in plain_blocks(html or ""):
+        parts = re.split(r"(?<=[.!?])\s+", blk.strip())
+        return parts[0].strip() if parts and parts[0].strip() else ""
+    return ""
+
+
+def sentences_containing(html: str, needles: List[str]) -> List[str]:
+    from .review import plain_blocks
+    out: List[str] = []
+    for blk in plain_blocks(html or ""):
+        for sent in re.split(r"(?<=[.!?])\s+", blk):
+            sent = sent.strip()
+            if sent and any(n and n in sent for n in needles) and sent not in out:
+                out.append(sent)
+    return out
+
+
+def repair_body_dates(draft: Dict[str, Any], problems: List[Dict[str, Any]]) -> List[Dict[str, str]]:
+    """Flow v3: a date the sources do not give (unsourced / Gregorian or weekday the writer added) in the BODY is dropped - the phrase when
+    that is grammar-safe, else the whole sentence (never the lead). BS<->AD pair mismatches get the converter's AD value. Title, excerpt, SEO
+    and lead problems are left for the gate (they block). Returns the applied repairs."""
+    from .review import drop_date_phrase, find_remove
+    from . import nepali_dates as nd
+    out: List[Dict[str, str]] = []
+    lead = lead_sentence(draft.get("html") or "")
+    for p in problems:
+        if p.get("where") != "content" or p["kind"] not in ("unsourced", "mismatch"):
+            continue
+        html, found = draft.get("html") or "", p["found"]
+        if found not in html:
+            continue
+        if lead and found in lead:
+            continue
+        if p["kind"] == "mismatch":
+            new = nd.fix_ad_value(html, p)
+            if new is not None:
+                draft["html"] = new
+                out.append({"kind": "date", "from": found, "to": str(p.get("expected"))})
+            continue
+        new = drop_date_phrase(html, found)
+        if new is None:
+            for sent in sentences_containing(html, [found]):
+                new = find_remove(html, sent)
+                if new is not None:
+                    break
+        if new is not None:
+            draft["html"] = new
+            out.append({"kind": "date", "from": found, "to": "(dropped)"})
+    return out
+
+
+def repair_unclaimed(llm, cfg: Dict[str, Any], topic: Dict[str, Any], draft: Dict[str, Any], unclaimed: List[str], corpus,
+                     sent_verdicts: List[Dict[str, Any]]):
+    """Flow v3 (replaces 'single-source + any unclaimed name/number = fail'): each unclaimed name/number goes through the sentence
+    check. A transliteration variant of a source name is fixed to the source spelling; a supported sentence is kept; an unsupported
+    one is removed (never the lead); a contradicted one blocks via sent_verdicts. -> (still unclaimed, repairs)."""
+    repairs: List[Dict[str, str]] = []
+    if not unclaimed:
+        return [], repairs
+    # (1) spelling variants -> the source spelling
+    for u in list(unclaimed):
+        if u.startswith("name "):
+            st, exp = core_facts.match_name(u[5:], corpus)
+            if st == "variant" and exp:
+                for key in ("html", "title", "excerpt"):
+                    v = draft.get(key)
+                    if isinstance(v, str) and u[5:] in v:
+                        draft[key] = core_facts._replace_span(v, u[5:], exp)
+                repairs.append({"action": "name-variant", "before": u[5:], "after": exp})
+                unclaimed.remove(u)
+    html = draft.get("html") or ""
+    needles = [u.split(" ", 1)[1] for u in unclaimed]
+    sents = sentences_containing(html, needles)[:8]
+    if not sents:
+        return [u for u in unclaimed if u.split(" ", 1)[1] in html], repairs
+    lead = lead_sentence(html)
+    applied, verdicts = repair_pass(llm, cfg, topic, draft, [], sents, protect={lead} if lead else None)
+    for a in applied:
+        repairs.append({"action": a["action"], "before": a["before"], "after": a["after"]})
+    sent_verdicts.extend(verdicts)
+    supported = [v["sentence"] for v in verdicts if v["verdict"] == "supported"]
+    html = draft.get("html") or ""
+    left = []
+    for u in unclaimed:
+        n = u.split(" ", 1)[1]
+        in_sents = sentences_containing(html, [n])
+        if not in_sents:
+            continue   # removed
+        if all(x in supported for x in in_sents):
+            continue   # supported by the source: not a defect
+        left.append(u)
+    return left, repairs
+
+
 def verify_article(llm, cfg: Dict[str, Any], topic: Dict[str, Any], draft: Dict[str, Any]) -> Dict[str, Any]:
     removed_disclaimers = remove_disclaimer_sentences(draft)
     repaired_filler = repair_filler(draft)
@@ -380,8 +479,8 @@ def verify_article(llm, cfg: Dict[str, Any], topic: Dict[str, Any], draft: Dict[
     raw_claims = [c for c in res.get("claims", []) if isinstance(c, dict)]
     all_verified, minor, failing = aggregate_claims(raw_claims, len(draft["claims"]))
     removed: List[str] = []
-    if original and failing:
-        failing, removed = prune_unsupported(draft, failing)
+    if failing:   # Flow v3: bot posts too - an unsupported claim in a body sentence (not the lead) is removed; contradicted / lead / title stay failing
+        failing, removed = prune_unsupported(draft, failing, protect_lead=not original)
         all_verified = not failing and bool(draft.get("claims"))
     quality = compute_quality(res.get("scores"))
     flags = [str(f) for f in res.get("flags", [])] + minor
@@ -414,6 +513,9 @@ def verify_article(llm, cfg: Dict[str, Any], topic: Dict[str, Any], draft: Dict[
             )
         return False
     unclaimed = [u for u in unclaimed if not _in_sources(u)]
+    unclaimed, unclaimed_repairs = repair_unclaimed(llm, cfg, topic, draft, unclaimed, cf_corpus, sent_verdicts)
+    if unclaimed_repairs:
+        flags.append("unclaimed names/numbers repaired: " + " | ".join(f"{r['action']}: {r['before'][:60]}" for r in unclaimed_repairs[:5]))
     n_num = sum(1 for u in unclaimed if u.startswith("number "))
     unclaimed_block = n_num > int(cfg.get("max_unclaimed_numeric", MAX_UNCLAIMED_NUMERIC))
     if unclaimed:
@@ -421,6 +523,11 @@ def verify_article(llm, cfg: Dict[str, Any], topic: Dict[str, Any], draft: Dict[
         flags.append("unclaimed facts in article body: " + "; ".join(unclaimed[:10]))
     dates = nepali_dates.check_draft(nepali_dates.draft_fields(draft), nepali_dates.source_texts(topic["sources"]),
                                      cf_corpus.sourced_weekdays)
+    date_repairs = repair_body_dates(draft, dates["problems"]) if dates["problems"] else []
+    if date_repairs:
+        dates = nepali_dates.check_draft(nepali_dates.draft_fields(draft), nepali_dates.source_texts(topic["sources"]),
+                                         cf_corpus.sourced_weekdays)
+        flags.append("dates repaired in the body: " + "; ".join(f"{r['from']!r} -> {r['to']!r}" for r in date_repairs[:5]))
     date_problems = [nepali_dates.describe_problem(p) for p in dates["problems"]]
     if date_problems:
         flags.append("date: " + "; ".join(date_problems[:5]))
@@ -462,8 +569,11 @@ def verify_article(llm, cfg: Dict[str, Any], topic: Dict[str, Any], draft: Dict[
     if removed:
         flags.append("removed unsupported sentence(s): " + " | ".join(r[:80] for r in removed))
     single = len(topic.get("sources") or []) == 1 and (topic.get("brief") or {}).get("basis") != "original"
-    if single and unclaimed:
-        flags.append("single-source post: every number/name must be in the claims (unclaimed: " + "; ".join(unclaimed[:5]) + ")")
+    sent_block = [v for v in sent_verdicts if v["verdict"] == "contradicted" or (v["verdict"] == "unsupported" and not v["removed"])]
+    for v_ in sent_block:
+        if not any(f"claim {v_['verdict']}: {v_['sentence'][:100]}" == f for f in flags):
+            flags.append(f"claim {v_['verdict']}: {v_['sentence'][:100]}")
+    lead_unclaimed = [u for u in unclaimed if (u.split(" ", 1)[1] if " " in u else u) in lead_sentence(draft.get("html") or "")]
     reject = check_follow_up(res, fu) if fu else []
     if reject:
         flags.append("follow-up rejected: " + "; ".join(reject))
@@ -475,8 +585,8 @@ def verify_article(llm, cfg: Dict[str, Any], topic: Dict[str, Any], draft: Dict[
         "scores": res.get("scores"),
         "quality_score": quality,
         "claims_verified": all_verified and not draft.get("problems") and not unclaimed_block and not reject
-                           and not date_problems and not fact_block and not (single and unclaimed) and not contested and not sent_block,
-        "single_source": single, "removed_disclaimers": removed_disclaimers, "advisory_notes": advisory, "attribution_repairs": repairs, "sentence_verdicts": sent_verdicts,
+                           and not date_problems and not fact_block and not lead_unclaimed and not contested and not sent_block,
+        "single_source": single, "removed_disclaimers": removed_disclaimers, "advisory_notes": advisory, "attribution_repairs": repairs, "unclaimed_repairs": unclaimed_repairs, "date_repairs": date_repairs, "sentence_verdicts": sent_verdicts,
         "fact_findings": fact_findings,
         "date_checks": core_facts.date_check_summary(corpus, fact_findings),
         "money_checks": money.summary(fact_findings, corpus.money),
@@ -566,6 +676,16 @@ def _verify_one(ctx, wr: Dict[str, Any], art: Dict[str, Any]) -> bool:
     return True
 
 
+def same_story(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+    """Flow v3: a replacement must be a DIFFERENT story from the failed topic (not the same entity/film/event, not a near-duplicate
+    headline), otherwise it would fail the same way."""
+    from . import relevance, syndication
+    ea, eb = set(relevance.entities(a)), set(relevance.entities(b))
+    if ea & eb:
+        return True
+    return syndication.title_similarity(str(a.get("topic") or ""), str(b.get("topic") or "")) >= 0.5
+
+
 def _replace_failed(ctx, wr: Dict[str, Any], kept: List[Dict[str, Any]], results: List[Dict[str, Any]]) -> None:
     """A category whose drafts ALL failed verification gets ONE extra write per run: the next gathered candidate of that
     category (NEW/FOLLOW_UP, not tried yet). The extra Sonnet + Haiku spend is logged in write.json `replacements`."""
@@ -581,8 +701,10 @@ def _replace_failed(ctx, wr: Dict[str, Any], kept: List[Dict[str, Any]], results
         if len(good) >= limits.get(cat, 1) or any(r.get("category") == cat for r in wr["replacements"]):
             continue
         tried = {a["topic"]["topic"] for a in kept} | {f.get("topic") for f in wr["failures"]} | {r.get("topic") for r in wr.get("refused", [])}
+        failed_topics = [a["topic"] for a in mine if a not in good]
         cand = next((t for t in ctx.read("gather")["topics"] if t.get("category") == cat and t["topic"] not in tried
-                     and (fresh.get(t["topic"]) or {}).get("verdict") in ("NEW", "FOLLOW_UP")), None)
+                     and (fresh.get(t["topic"]) or {}).get("verdict") in ("NEW", "FOLLOW_UP")
+                     and not any(same_story(t, f) for f in failed_topics)), None)   # at most ONE replacement per category, different story
         rec = {"category": cat, "replaced": [a["topic"]["topic"] for a in mine if a not in good], "topic": None, "cost_usd": 0.0,
                "verified": False}
         wr["replacements"].append(rec)

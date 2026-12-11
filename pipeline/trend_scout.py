@@ -204,6 +204,7 @@ def discovery_rss(feed: Dict[str, Any], hours: int, max_items: int, fetch=None) 
         summary = _plain(e.get("summary", ""), 160)
         text_line = title + (f" - {summary}" if summary and summary.lower() not in title.lower() else "")
         items.append({"source": f"discovery:{host}", "text": text_line, "url": link, "lang": feed.get("lang", "en"),
+                      "published_ts": (float(calendar.timegm(pp)) if pp else None),
                       "category_hint": feed.get("categories") or "mixed", "discovery_host": host, "feed_tags": tags})
     return {"fetched": len(entries), "in_window": in_window, "items": items}
 
@@ -266,7 +267,9 @@ def collect_candidates(cfg: Dict[str, Any], youtube_api_key: Optional[str] = Non
             for it in disc_items:   # trusted FOR ITS CATEGORY: entertainment-tier portals count for entertainment-hinted items
                 cat_ = "entertainment" if it.get("category_hint") == "entertainment" else None
                 it["trusted_link"] = source_policy.evidence_tier(it["url"], cfg, cat_, allow) is not None
-            disc_items.sort(key=lambda it: not it.get("trusted_link"))
+            # Flow v3 source-first: trusted link, then the closest high-rank keyword (config/keyword_map.yaml), then newest first
+            from . import source_first
+            disc_items = source_first.rank_items(disc_items, source_first.load_keyword_ranks(), recency_hours=int(cfg["recency_hours"]))
         except Exception as e:
             log.info("discovery trust tagging skipped: %s", e)
         if discovery is not None:
@@ -391,7 +394,7 @@ def score_candidates(llm, cfg: Dict[str, Any], candidates: List[Dict[str, Any]],
         extra = f" [video_id={escape_text(c['video_id'])}]" if c.get("video_id") else ""
         traffic = f" traffic={escape_text(c['traffic'])}" if c.get("traffic") else ""
         hint = f" [hint={escape_text(c['category_hint'])}]" if c.get("category_hint") else ""
-        lang = (" [lang=ne]" if c.get("lang") == "ne" else "") + (" [link already trusted]" if c.get("trusted_link") else "")
+        lang = (" [lang=ne]" if c.get("lang") == "ne" else "") + (" [link already trusted]" if c.get("trusted_link") else "")             + (f" [keyword_rank={c['keyword_rank']}]" if c.get("keyword_rank") else "")
         ftags = f" [tags: {escape_text(', '.join(c['feed_tags']))}]" if c.get("feed_tags") else ""
         lines.append(f"{i}. ({escape_text(c['source'])}){traffic}{extra}{hint}{lang}{ftags} {escape_text(c['text'])}")
     limits = category_limits(cfg)
@@ -405,7 +408,7 @@ def score_candidates(llm, cfg: Dict[str, Any], candidates: List[Dict[str, Any]],
         f"Items from discovery sources (source starts with 'discovery:') only tell you what is happening; items marked "
         f"[lang=ne] are Nepali: write topic, search_query and focus_keyword in ENGLISH. Give source_indexes = the numbers of "
         f"the candidate lines that mention the topic. [hint=...] is a weak category hint; category_fit decides. Prefer topics "
-        f"that have a [link already trusted] item.\n"
+        f"that have a [link already trusted] item; among those prefer the highest [keyword_rank] (closest match to our high-rank keywords) and the newest. The topic must be what that trusted article itself reports (source-first); never invent one.\n"
         f"topic_class (one word): community, culture, diaspora, events, official (soft news) or politics, crime, disaster, "
         f"accident, health, deaths (hard news) or other. Classify EVERY topic by what it is really about, in every category "
         f"(a sports avalanche is disaster, a celebrity death is deaths, a cricketer's arrest is crime); 'other' only when none applies.\n"

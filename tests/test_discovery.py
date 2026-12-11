@@ -159,7 +159,7 @@ LOCKED_ALLOWLIST = {
 def test_trust_policy_is_locked():
     c = cfg()
     assert dict(c["source_allowlist"]) == LOCKED_ALLOWLIST
-    assert c["max_trust_tier"] == 2 and c["min_sources"] == 2
+    assert c["max_trust_tier"] == 2 and c["min_sources"] == 1
     allow = sg.build_allowlist(c)
     for dom in ("setopati.com", "dcnepal.com", "onlinekhabar.com", "baahrakhari.com", "ekantipur.com"):
         assert sg.tier_for(f"https://www.{dom}/a", allow, 2) is None            # discovery-only sites are never evidence

@@ -62,12 +62,12 @@ def topic(cat, cls=None, title="Community event in Dallas", **kw):
     (topic("sports"), [src("https://icc-cricket.com/a", 2)], 1),
     (topic("nepal-news", "community"), [src("https://reuters.com/a", 1)], 1),                       # soft + tier 1
     (topic("nepal-news", "events"), [src("https://mofa.gov.np/a", 2)], 1),                          # soft + official
-    (topic("nepal-news", "culture"), [src("https://nepalitimes.com/a", 2)], 2),                     # soft, tier 2 only
-    (topic("nepal-news", "politics"), [src("https://reuters.com/a", 1)], 2),                        # hard
-    (topic("nepal-news", "disaster"), [src("https://reuters.com/a", 1)], 2),
-    (topic("nepal-news", "community", title="Man died in crash"), [src("https://reuters.com/a", 1)], 2),   # never-auto term
-    (topic("nepal-news", None), [src("https://reuters.com/a", 1)], 2),                              # unknown class = hard
-    (topic("housing-rental"), [], 2),                                                               # other categories: global
+    (topic("nepal-news", "culture"), [src("https://nepalitimes.com/a", 2)], 1),                     # soft, tier 2 only (Flow v3: 1)
+    (topic("nepal-news", "politics"), [src("https://reuters.com/a", 1)], 1),                        # hard
+    (topic("nepal-news", "disaster"), [src("https://reuters.com/a", 1)], 1),
+    (topic("nepal-news", "community", title="Man died in crash"), [src("https://reuters.com/a", 1)], 1),   # never-auto term
+    (topic("nepal-news", None), [src("https://reuters.com/a", 1)], 1),                              # unknown class = hard
+    (topic("housing-rental"), [], 1),                                                               # other categories: global
 ])
 def test_required_per_category(t, sources, need):
     assert sp.required(C, t, sources)[0] == need
@@ -75,7 +75,7 @@ def test_required_per_category(t, sources, need):
 
 def test_policy_off_falls_back_to_min_sources():
     off = cfg(source_policy=None)
-    assert sp.required(off, topic("entertainment"), [])[0] == 2 and sp.evidence_tier("https://www.ratopati.com/a", off, "entertainment", ALLOW) is None
+    assert sp.required(off, topic("entertainment"), [])[0] == 1 and sp.evidence_tier("https://www.ratopati.com/a", off, "entertainment", ALLOW) is None
 
 
 # ---- gather ----------------------------------------------------------------------------------------------------------------------------
@@ -117,21 +117,21 @@ def test_gather_tier3_is_rejected_for_news_and_sports():
 def test_gather_sports_official_one_source_ok_and_hard_news_needs_two():
     assert gather(topic("sports", "other", title="Match"), ["https://icc-cricket.com/news/1"])[0]
     out, diag = gather(topic("nepal-news", "politics", title="Minister resigns"), ["https://reuters.com/a"])
-    assert out is None and diag["policy"]["required"] == 2 and diag["policy"]["independent"] == 1
+    assert out and out["source_policy_applied"]["required"] == 1 and out["source_policy_applied"]["hard"] is True   # Flow v3: 1 source, owner approval
     out, _ = gather(topic("nepal-news", "politics", title="Minister resigns"), ["https://reuters.com/a", "https://bbc.com/b"])
-    assert out and len(out["sources"]) == 2 and out["source_policy_applied"]["required"] == 2
+    assert out and len(out["sources"]) == 2 and out["source_policy_applied"]["required"] == 1
 
 
 def test_gather_soft_news_one_tier1_ok_one_tier2_not():
     assert gather(topic("nepal-news", "community"), ["https://reuters.com/a"])[0]
-    assert gather(topic("nepal-news", "community"), ["https://nepalitimes.com/a"])[0] is None
+    assert gather(topic("nepal-news", "community"), ["https://nepalitimes.com/a"])[0]   # Flow v3: one allowlisted source is enough
 
 
 def test_wire_copies_still_count_once_for_hard_news():
     same = "Associated Press report. " + "The identical wire story about the minister and the vote. " * 40
     urls = ["https://apnews.com/a", "https://nzherald.co.nz/b"]
     out, diag = gather(topic("nepal-news", "politics", title="Minister resigns"), urls, texts={u: same for u in urls})
-    assert out is None and diag["policy"]["independent"] == 1
+    assert out and len(out["sources"]) == 1      # wire copies still count once
 
 
 # ---- publish gate + verifier ---------------------------------------------------------------------------------------------------------------
@@ -158,8 +158,9 @@ def test_gate_per_category():
     assert "not on the allowlist for nepal-news" in gate(article_for("nepal-news", [s_("https://www.ratopati.com/entertainment/x")], "community"))
     assert gate(article_for("sports", [s_("https://icc-cricket.com/a")])) is None
     assert gate(article_for("nepal-news", [s_("https://reuters.com/a")], "community")) is None
-    assert "< required 2" in gate(article_for("nepal-news", [s_("https://reuters.com/a")], "politics"))
-    assert "< required 2" in gate(article_for("nepal-news", [s_("https://nepalitimes.com/a")], "culture"))
+    assert gate(article_for("nepal-news", [s_("https://reuters.com/a")], "politics")) is None      # Flow v3: 1 source ok (owner approval later)
+    assert gate(article_for("nepal-news", [s_("https://nepalitimes.com/a")], "culture")) is None
+    assert "not on the allowlist" in gate(article_for("nepal-news", [s_("https://example.org/a")], "culture"))
     assert gate(article_for("nepal-news", [s_("https://reuters.com/a"), s_("https://bbc.com/b")], "politics")) is None
 
 
@@ -213,9 +214,9 @@ def test_reviewer_sources_gate_follows_the_category_policy(tmp_path):
     ent = tr.rv.sources_gate(env, [loaded("https://www.ratopati.com/entertainment/a", 3)], {"category": "entertainment", "title": "Film"})
     assert ent["ok"] and "need 1" in ent["detail"]
     hard = tr.rv.sources_gate(env, [loaded("https://reuters.com/a", 1)], {"category": "nepal-news", "title": "Minister resigns in vote"})
-    assert not hard["ok"] and "need 2" in hard["detail"]
+    assert hard["ok"] and "need 1" in hard["detail"]
     forced = tr.rv.sources_gate(env, [loaded("https://reuters.com/a", 1)], {"category": "nepal-news", "title": "Community dinner"}, True)
-    assert not forced["ok"]                                          # the reviewer's never-auto verdict makes it hard
+    assert forced["ok"]                                              # hard needs only 1 source now (owner approval is separate)
     soft = tr.rv.sources_gate(env, [loaded("https://reuters.com/a", 1)], {"category": "nepal-news", "title": "Community dinner"}, False)
     assert soft["ok"]
     foot = tr.rv.load_footer_sources(env, {"sources": [{"url": "https://www.ratopati.com/entertainment/a", "label": "R"}]}, "entertainment")
@@ -242,8 +243,8 @@ def test_human_corroboration_uses_the_category_minimum(tmp_path, monkeypatch):
 def test_policy_config_lock():
     s = C["source_policy"]
     assert s["entertainment"]["min_sources"] == 1 and s["sports"]["min_sources"] == 1
-    assert s["nepal_news_soft"]["min_sources"] == 1 and s["nepal_news_hard"]["min_sources"] == 2 and s["entertainment_tier"] == 3
+    assert s["nepal_news_soft"]["min_sources"] == 1 and s["nepal_news_hard"]["min_sources"] == 1 and s["entertainment_tier"] == 3
     assert [e["domain"] for e in s["entertainment_sources"]] == ["onlinekhabar.com", "ratopati.com", "setopati.com", *FILM_PORTALS]
     assert s["sports_official_sources"] == ["icc-cricket.com", "cricketnepal.org.np", "the-anfa.com"]
-    assert C["min_sources"] == 2 and C["max_trust_tier"] == 2
+    assert C["min_sources"] == 1 and C["max_trust_tier"] == 2
     assert "ratopati.com" not in C["source_allowlist"] and "setopati.com" not in C["source_allowlist"]      # tier 3 is NOT the allowlist

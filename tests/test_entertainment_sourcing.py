@@ -83,8 +83,25 @@ def test_gather_skips_google_news_when_the_portal_article_meets_the_policy():
     calls = []
     seed = sg.discovery_seed(t, c, allow, lambda u: (u, page(t)))
     diag = {}
+    c["optional_corroboration"] = False
     g = sg.gather_topic(t, c, allow, fetch=lambda u: (u, page(t)), news_search=lambda q, h: calls.append(q) or [], seed=seed, diag=diag)
     assert g and calls == [] and "not needed" in diag["google_news"] and g["sources"][0]["tier"] == 3
+
+
+def test_google_news_429_never_drops_a_topic_whose_required_source_is_in_hand():
+    """Flow v3: Google News is optional corroboration; its failure is recorded, the topic survives."""
+    c = cfg()
+    allow = sg.build_allowlist(c)
+    t = {"topic": "Tunnel 26 Nepali film rebooks after postponement", "search_query": "Tunnel 26 Nepali film", "category": "entertainment",
+         "discovery_links": ["https://artistkhabar.com/content/41135/"], "focus_keyword": "Tunnel 26"}
+    seed = sg.discovery_seed(t, c, allow, lambda u: (u, page(t)))
+    calls, diag = [], {}
+
+    def boom(q, h):
+        calls.append(q)
+        raise GoogleNewsBudget("HTTP 429 cooldown")
+    g = sg.gather_topic(t, c, allow, fetch=lambda u: (u, page(t)), news_search=boom, seed=seed, diag=diag)
+    assert g and len(g["sources"]) == 1 and len(calls) == 1 and "skipped" in diag["corroboration"]
 
 
 def test_a_failing_or_stopped_search_does_not_lose_a_topic_that_has_a_seed():
@@ -108,7 +125,7 @@ def test_soft_news_with_a_tier2_article_gets_one_more_portal_before_google_news(
     t = {"topic": "Peak power for Phunjo Lama first Nepali female rescuer", "search_query": "Phunjo Lama rescuer", "category": "nepal-news", "topic_class": "community",
          "discovery_links": ["https://nepalitimes.com/peak-power-for-phunjo-lama"]}
     seed = sg.discovery_seed(t, c, allow, lambda u: (u, page(t)))
-    assert len(seed) == 1 and source_policy.required(c, t, seed)[0] == 2
+    assert len(seed) == 1 and source_policy.required(c, t, seed)[0] == 1
     cands = [{"source": "discovery:english.onlinekhabar.com", "text": "Phunjo Lama becomes first Nepali female rescuer", "url": "https://english.onlinekhabar.com/phunjo.html"},
              {"source": "discovery:nepalitimes.com", "text": "Phunjo Lama", "url": "https://nepalitimes.com/other"}]
     more = sg.match_discovery(t, cands, [s["url"] for s in seed])

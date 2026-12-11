@@ -137,7 +137,7 @@ def texts(monkeypatch):
 
 
 def test_topup_runs_once_for_one_source_and_adds_a_second(texts):
-    c = cfg()
+    c = cfg(source_policy=None, min_sources=2)      # Flow v3 default needs 1 source: force a 2-source policy to exercise the top-up
     queries = []
 
     def search(q, h):
@@ -151,7 +151,7 @@ def test_topup_runs_once_for_one_source_and_adds_a_second(texts):
 
 
 def test_no_topup_without_a_first_source_and_failure_is_diagnosed(texts):
-    c = cfg()
+    c = cfg(source_policy=None, min_sources=2)
     calls = []
     diag = {}
     g = sg.gather_topic({"topic": "T", "search_query": "q"}, c, sg.build_allowlist(c), fetch=lambda u: (u, "<html/>"),
@@ -165,7 +165,7 @@ def test_no_topup_without_a_first_source_and_failure_is_diagnosed(texts):
 
 
 def test_topup_can_be_switched_off(texts):
-    c = cfg(source_topup=False)
+    c = cfg(source_topup=False, source_policy=None, min_sources=2)
     calls = []
     sg.gather_topic({"topic": "T", "search_query": "q"}, c, sg.build_allowlist(c), fetch=lambda u: (u, "<html/>"),
                     news_search=lambda q, h: calls.append(q) or [_entry("thehimalayantimes.com")], decode=lambda l: l,
@@ -278,4 +278,4 @@ def test_new_config_defaults():
     c = cfg()
     assert c["fetch_max_retries"] == 2 and list(c["fetch_retry_backoff_s"]) == [1, 3] and c["source_topup"] is True
     assert c["scout_min_category_fit"] == 0.6 and isinstance(c["non_article_path_patterns"], list) and c["non_article_path_patterns"]
-    assert c["min_sources"] == 2 and c["max_trust_tier"] == 2     # trust policy untouched
+    assert c["min_sources"] == 1 and c["max_trust_tier"] == 2     # Flow v3: one allowlisted source minimum; tiers untouched

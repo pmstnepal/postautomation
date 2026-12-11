@@ -84,11 +84,19 @@ def test_first_run_draft_passes_the_mocked_path_too():
 
 # ---- fabricated content still fails ----------------------------------------------------------------------------------------------------------------------
 
-def test_fabricated_number_sentence_fails_deterministically():
+def test_fabricated_number_sentence_is_removed_not_fatal_when_unsupported():
+    """Flow v3: an unclaimed name/number sentence goes through the sentence check; unsupported -> removed (body, not lead), post survives."""
     topic, draft = clone("20261207T225910Z")
     draft["html"] += "<p>QFX Cinemas lost 40 million rupees and fired its manager last week.</p>"
-    v = verifier.verify_article(LLM(len(draft["claims"])), C, topic, draft)
-    assert v["claims_verified"] is False and any("40 million" in f for f in v["flags"])
+    v = verifier.verify_article(LLM(len(draft["claims"]), uncovered_verdict="unsupported"), C, topic, draft)
+    assert "40 million" not in draft["html"] and v["claims_verified"] is True
+
+
+def test_fabricated_number_sentence_contradicted_still_fails():
+    topic, draft = clone("20261207T225910Z")
+    draft["html"] += "<p>QFX Cinemas lost 40 million rupees and fired its manager last week.</p>"
+    v = verifier.verify_article(LLM(len(draft["claims"]), uncovered_verdict="contradicted"), C, topic, draft)
+    assert v["claims_verified"] is False
 
 
 def test_fabricated_plain_sentence_is_removed_when_the_model_says_unsupported():

@@ -613,6 +613,19 @@ def gather_topic(topic: Dict[str, Any], cfg: Dict[str, Any], allow: Dict[str, in
     collect(cands, max_fetch)
     sources = independent()
     need, rule = source_policy.required(cfg, topic, sources)
+    if sources and len(sources) >= need and len(sources) < 2 and cfg.get("optional_corroboration", True) and not topic.get("brief"):
+        # Flow v3: the required source(s) are in hand; Google News only OPTIONALLY adds a second source. Any failure (429, cooldown,
+        # budget, no result) is recorded and never drops the topic.
+        diag["corroboration"] = {"attempted": True, "added": 0}
+        try:
+            extra = resolve(news_search(topic["search_query"], int(cfg["recency_hours"])))
+            before = len(sources)
+            collect(extra, max_fetch)
+            sources = independent()
+            diag["corroboration"]["added"] = max(0, len(sources) - before)
+        except Exception as ex:
+            diag["corroboration"]["skipped"] = short_error(ex)
+            log.info("optional corroboration skipped: %s", redact_url(str(ex)))
     if cfg.get("source_topup", True) and 1 <= len(sources) < need:
         # ONE extra search for the headline restricted to allowlisted domains (US + NP editions, same decoder budget)
         stats["topup_attempts"] += 1

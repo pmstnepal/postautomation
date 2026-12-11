@@ -131,7 +131,7 @@ def test_publisher_refuses_failed_verifier(tmp_path):
 
 def test_publisher_refuses_one_syndication_group_and_unlisted_domain(tmp_path):
     a = article()
-    a["topic"]["independent_groups"] = 1
+    a["topic"]["independent_groups"] = 0
     assert "syndication" in publish(tmp_path, a)["gate_refusals"][0]["reason"]
     b = article()
     b["topic"]["sources"][1] = dict(SRC[1], url="https://ekantipur.com/x", domain="ekantipur.com")

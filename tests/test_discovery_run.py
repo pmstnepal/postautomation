@@ -169,7 +169,7 @@ def test_new_config_defaults():
     c = cfg()
     assert (c["google_news_min_interval_s"], c["google_news_max_queries"], c["google_news_max_gather_queries"],
             c["google_news_retry_after_cap_s"]) == (1.5, 16, 40, 10)
-    assert "nepal" in c["nepal_relevance_terms"] and c["min_sources"] == 2 and c["max_trust_tier"] == 2
+    assert "nepal" in c["nepal_relevance_terms"] and c["min_sources"] == 1 and c["max_trust_tier"] == 2
 
 
 # ---- (d) shortfall wording --------------------------------------------------------------------------------------------------------------------

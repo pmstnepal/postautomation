@@ -4,7 +4,9 @@
   sports         min 1; a trusted source (tier <= 2) OR an official body/scorecard domain (sports only).
   nepal-news SOFT (community, culture, diaspora, events, official): min 1 when that source is tier 1 or an official/primary
                  domain, else 2.
-  nepal-news HARD (politics, crime, disasters/accidents, health, deaths, or a never-auto term): min 2, unchanged.
+  nepal-news HARD (politics, crime, disasters/accidents, health, deaths, or a never-auto term): min 1 since Flow v3 (owner
+                 2026-12-11), BUT a hard post is never auto-published: the reviewer always routes it to awaiting_owner.
+Flow v3: EVERY category needs at least ONE allowlisted source; a second source (Google News corroboration) is optional.
 Wire copies still count once (syndication groups). Evidence tier for news/sports stays <= max_trust_tier (2). One
 implementation used by gather, the publish gate, the verifier and the reviewer; every other category keeps min_sources.
 """
@@ -124,7 +126,7 @@ def required(cfg: Dict[str, Any], topic: Dict[str, Any], sources: List[Dict[str,
     cat = topic.get("category")
     is_h = hard if hard is not None else is_hard(cfg, topic)
     if is_h:   # hard news in ANY category (a sports avalanche, an entertainment death) needs two independent sources
-        return int((sp.get("nepal_news_hard") or {}).get("min_sources", 2)), f"{cat or 'news'} HARD: 2 independent trusted sources"
+        return int((sp.get("nepal_news_hard") or {}).get("min_sources", 1)), f"{cat or 'news'} HARD: 1 trusted source, owner approval always"
     if cat == "entertainment":
         return int((sp.get("entertainment") or {}).get("min_sources", 1)), "entertainment: 1 trusted or entertainment-tier source"
     if cat == "sports":
@@ -133,7 +135,7 @@ def required(cfg: Dict[str, Any], topic: Dict[str, Any], sources: List[Dict[str,
         soft_min = int((sp.get("nepal_news_soft") or {}).get("min_sources", 1))
         if any(s.get("tier") == 1 or is_official(str(s.get("url") or ""), cfg) for s in sources):
             return soft_min, "nepal-news soft: 1 tier-1 or official source"
-        return max(soft_min, int(cfg["min_sources"])), "nepal-news soft: no tier-1/official source, 2 needed"
+        return soft_min, "nepal-news soft: 1 allowlisted source"
     return int(cfg["min_sources"]), "global min_sources"
 
 

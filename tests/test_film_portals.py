@@ -53,7 +53,7 @@ def test_feeds_found_are_listed_and_the_rest_are_not():
 
 
 def test_the_trusted_allowlist_is_untouched_by_this_change():
-    assert C["max_trust_tier"] == 2 and C["min_sources"] == 2 and "ratopati.com" not in C["source_allowlist"]
+    assert C["max_trust_tier"] == 2 and C["min_sources"] == 1 and "ratopati.com" not in C["source_allowlist"]
 
 
 def test_many_feeds_are_interleaved_and_capped_so_the_scout_prompt_stays_bounded(monkeypatch):

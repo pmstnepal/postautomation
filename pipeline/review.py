@@ -506,13 +506,38 @@ def deterministic_gates(env: ReviewEnv, art: Dict[str, Any], kind: str) -> List[
         gates.append(gate("footer_format", not foot["legacy"], "current compact sources line" if not foot["legacy"] else
                           "old-style footer (list + AI line): rewritten to the compact line", fixable=True))
         gates.append(gate("image_credit", True, (foot["image_credit"] or "image")[:120] if art.get("imageKey") else "no image"))   # bot posts: never a reason to hold
+        if gallery_dupes(art)[1]:   # never blocks: the duplicate gallery images are removed in the optional image step
+            gates.append(gate("image_duplicates", True, f"{len(gallery_dupes(art)[1])} duplicate gallery image(s) will be removed", warn=True))
     else:
         ext = external_images(art, env)
         bad = uncredited_images(art, env, ext)
         gates.append(gate("image_credit", True,
                           f"external image(s) {bad[:2]} without a credit line" if bad else "",
                           warn=bool(bad)))
+        if gallery_dupes(art)[1]:   # users' posts are never edited: a note only (flag-only flow, images never block)
+            gates.append(gate("image_duplicates", True, f"{len(gallery_dupes(art)[1])} duplicate gallery image(s)", warn=True))
     return gates
+
+
+def gallery_keys(art: Dict[str, Any]) -> List[str]:
+    v = art.get("galleryImages")
+    if isinstance(v, str):
+        try:
+            v = json.loads(v)
+        except ValueError:
+            v = []
+    return [k for k in (v or []) if isinstance(k, str)]
+
+
+def gallery_dupes(art: Dict[str, Any]) -> Tuple[List[str], List[str]]:
+    """-> (clean keys, removed duplicates). A gallery key repeated or equal to the featured imageKey is a duplicate image
+    (Flow v3 reviewer check iv; the perceptual check already ran when the pipeline built the gallery)."""
+    seen = {str(art.get("imageKey") or "")} - {""}
+    clean, dup = [], []
+    for k in gallery_keys(art):
+        (dup if k in seen else clean).append(k)
+        seen.add(k)
+    return clean, dup
 
 
 def _credit_near(img) -> bool:
@@ -1738,7 +1763,14 @@ def chain(cfg, target: str, ids: List[str], run_id: str) -> Dict[str, Any]:
         api = build_reviewer_api(rcfg, target)
         env = ReviewEnv(rcfg, api, llm, ROOT, run_id, True, cfgmod.api_target(rcfg, target)["base_url"])
         env.media_cdn = cfgmod.api_target(rcfg, target).get("media_cdn")
-        doc = run_review(env, list(ids), int(rcfg["review"]["lookback_hours"]), max(len(ids), 1), target, run_dir, True)
+        docs = []
+        if ids:   # this run's own posts first
+            docs.append(run_review(env, list(ids), int(rcfg["review"]["lookback_hours"]), max(len(ids), 1), target, run_dir, True))
+        # then ALWAYS the rest of the pending queue (bot and real users' posts; already-reviewed ids are out of scope)
+        qdir = run_dir / "queue" if ids else run_dir
+        docs.append(run_review(env, None, int(rcfg["review"]["lookback_hours"]), int(rcfg["review"].get("max_articles", 20)), target, qdir))
+        doc = dict(docs[-1], articles=[a for d in docs for a in d.get("articles", [])],
+                   _code=max(int(d.get("_code") or 0) for d in docs))
     except ReviewLocked as e:
         out.update(deferred=True, note=f"review deferred: another review is running ({e})")
         return out
@@ -2201,7 +2233,7 @@ def _act(env: ReviewEnv, art: Dict[str, Any], kind: str, rep: Dict[str, Any]) ->
         if again:
             _hold(rep, "gates failed after fix: " + "; ".join(f"{g['name']}: {g['detail']}" for g in again)[:400])
             return
-    if kind == "bot" and env.enforce and (rep.get("image_plan") or {}).get("action") in ("replace", "credit"):
+    if kind == "bot" and env.enforce and ((rep.get("image_plan") or {}).get("action") in ("replace", "credit") or gallery_dupes(cur)[1]):
         cur = _apply_optional_image(env, cur, rep)
         if cur is None:
             _hold(rep, "deferred: article could not be read after the optional image update", record=False)
@@ -2252,6 +2284,10 @@ def _apply_optional_image(env, cur, rep):
     base = cur.get("content") or ""
     body = {"title": cur["title"], "slug": cur["slug"], "content": base}
     notes = rep.setdefault("image_notes", [])
+    clean_keys, dup_keys = gallery_dupes(cur)
+    if dup_keys:
+        body["galleryImages"] = json.dumps(clean_keys)
+        notes.append(f"gallery: {len(dup_keys)} duplicate image(s) removed")
     try:
         fresh = env.api.get_article_by_id(cur["id"])
         if fresh.get("reviewHash") != cur.get("reviewHash") or fresh.get("status") != "pending":
@@ -2263,8 +2299,10 @@ def _apply_optional_image(env, cur, rep):
                 raise ValueError("replacement is not ready on the CDN")
             body["imageKey"] = image["imageKey"]
             credit = image["credit"]
-        else:
+        elif (rep.get("image_plan") or {}).get("action") in ("replace", "credit"):
             credit = rep["image_plan"]["credit"]
+        else:
+            credit = (parse_footer(base).get("image_credit") or "").strip()   # gallery-only repair: footer credit unchanged
         if (credit or "") != (parse_footer(base).get("image_credit") or "").strip():
             content = set_footer_credit(base, credit, env.cfg.get("publisher_names"))
             if content is None:

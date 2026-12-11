@@ -53,20 +53,20 @@ def test_dry_run_never_chains(tmp_path, monkeypatch):
     assert runmod.maybe_chain_review(ctx, ctx.cfg, args(), 0) == {"chained": False, "reason": "dry run"}
 
 
-def test_no_review_flag_config_switch_and_nothing_posted(tmp_path, monkeypatch):
-    monkeypatch.setattr(runmod, "review_chain", lambda *a: pytest.fail("must not chain"))
-    ctx = live_ctx(tmp_path)
-    assert runmod.maybe_chain_review(ctx, ctx.cfg, args(no_review=True), 0)["reason"] == "--no-review"
-    off = live_ctx(tmp_path, auto_review_after_post=False)
-    assert "auto_review_after_post" in runmod.maybe_chain_review(off, off.cfg, args(), 0)["reason"]
+def test_review_always_chains_on_live_runs_even_with_nothing_posted_or_a_failed_run(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(runmod, "review_chain", lambda c, target, ids, run_id: seen.append(ids) or {"chained": True, "run_id": run_id,
+                        "published": [], "awaiting_owner": [], "not_recommended": []})
     none = live_ctx(tmp_path, ids=())
-    assert runmod.maybe_chain_review(none, none.cfg, args(), 0)["reason"] == "nothing was posted"
+    assert runmod.maybe_chain_review(none, none.cfg, args(), 0)["chained"] is True       # nothing posted: full pending review
+    assert runmod.maybe_chain_review(none, none.cfg, args(), 2)["chained"] is True       # failing pipeline run: still reviews
+    assert seen == [[], []]
 
 
-def test_no_review_flag_is_parsed():
-    import argparse
+def test_no_review_flag_and_config_switch_are_gone():
     src = (ROOT / "pipeline" / "run.py").read_text(encoding="utf-8")
-    assert '"--no-review"' in src and cfg()["auto_review_after_post"] is True
+    assert "--no-review" not in src.replace("no --no-review", "") and "auto_review_after_post" not in cfg()
+
 
 
 def test_lock_busy_is_recorded_as_deferred(tmp_path, monkeypatch):
@@ -96,16 +96,26 @@ def offline(monkeypatch, tmp_path):
     return tmp_path
 
 
-def test_chain_reviews_only_given_ids_and_buckets_results(offline, monkeypatch):
+def test_chain_reviews_the_posted_ids_then_the_rest_of_the_pending_queue(offline, monkeypatch):
+    """Flow v3 (2026-12-11): this run's ids first, then every other pending post (bot and users) in the same chained review."""
     clean = tr.bot_article("a1", slug="clean-a1", createdAt=_now_minus(3))
     other = tr.bot_article("zz", slug="other-zz", createdAt=_now_minus(3))
     api = tr.FakeApi([clean, other])
     monkeypatch.setattr(rv, "build_reviewer_api", lambda *a, **k: api)
-    llm = tr.bot_llm(*tr.ALL_OK)
+    llm = tr.bot_llm(*tr.ALL_OK, *tr.ALL_OK)
     monkeypatch.setattr(rv, "LLM", lambda *a, **k: llm)
     out = rv.chain(cfg(), "local", ["a1"], "rid")
-    assert out["chained"] is True and out["published"] == ["clean-a1"]
-    assert api.arts["a1"]["status"] == "published" and api.arts["zz"]["status"] == "pending"   # other posts untouched
+    assert out["chained"] is True
+    seen = set(out["published"]) | {x["slug"] for k in ("awaiting_owner", "not_recommended", "other") for x in out[k]}
+    assert seen == {"clean-a1", "other-zz"}                  # both reviewed (the verdict itself is covered elsewhere)
+
+
+def test_chain_with_no_ids_reviews_the_whole_pending_queue(offline, monkeypatch):
+    api = tr.FakeApi([tr.bot_article("zz", slug="other-zz", createdAt=_now_minus(3))])
+    monkeypatch.setattr(rv, "build_reviewer_api", lambda *a, **k: api)
+    monkeypatch.setattr(rv, "LLM", lambda *a, **k: tr.bot_llm(*tr.ALL_OK))
+    out = rv.chain(cfg(), "local", [], "rid2")
+    assert out["chained"] is True and (out["published"] or out["awaiting_owner"] or out["not_recommended"] or out["other"])
 
 
 # ---- buckets -----------------------------------------------------------------------------------------------------------------------

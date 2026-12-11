@@ -121,19 +121,15 @@ def review_chain(cfg, target, ids, run_id):   # indirection so tests can stub th
 
 
 def maybe_chain_review(ctx, cfg, args, code) -> dict:
-    """Review exactly this run's posted articles right after a LIVE run (never after a dry run)."""
+    """Flow v3 (owner 2026-12-11): the reviewer ALWAYS runs after a LIVE run, unconditionally (also when nothing was posted and also
+    after a failing run, code != 0): this run's posted ids first, then the rest of the pending queue (bot AND real users' posts, same
+    single flow). The ONLY exception is a dry run, which never touches prod. No switch, no --no-review."""
     if ctx.dry_run:
         return {"chained": False, "reason": "dry run"}
-    if args.no_review:
-        return {"chained": False, "reason": "--no-review"}
-    if not cfg.get("auto_review_after_post", True):
-        return {"chained": False, "reason": "auto_review_after_post is false"}
     try:
         ids = [str(r["id"]) for r in ctx.read("publish").get("results", []) if r.get("result") == "posted" and r.get("id")]
     except (FileNotFoundError, json.JSONDecodeError):
         ids = []
-    if not ids:
-        return {"chained": False, "reason": "nothing was posted"}
     try:
         return review_chain(cfg, args.target, ids, ctx.run_id)
     except BudgetExceeded as e:
@@ -266,8 +262,6 @@ def main(argv=None) -> int:
                     help="subset of nepal-news,entertainment,sports; only these categories are scouted and written")
     ap.add_argument("--per-category", type=int, metavar="N", dest="per_category",
                     help="1..5 topics per selected category (cap for the run = categories x N)")
-    ap.add_argument("--no-review", action="store_true", dest="no_review",
-                    help="do not run the reviewer on this run's posted articles (live runs review them at once by default)")
     ap.add_argument("--counts", metavar="CAT=N,...",
                     help="posts per category, e.g. entertainment=2,nepal-news=1,sports=1 (each 1..5, total <= 15); "
                     "exclusive with --categories/--per-category/--brief")

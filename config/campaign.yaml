@@ -101,17 +101,17 @@ max_money_removals: 2            # wrong-amount sentences removed per post befor
 freshness_prefilter_threshold: 0.25  # loose title-token Jaccard that makes a prior article "related" (no LLM below it)
 allow_follow_ups: true             # false = every related story is skipped as DUPLICATE
 recency_hours: 48
-min_sources: 2                 # global default; categories below follow source_policy
+min_sources: 1                 # Flow v3 (2026-12-11): at least ONE allowlisted source everywhere; a 2nd (Google News) is optional corroboration
 # Owner decision 2026-12-07: per-category source policy (pipeline/source_policy.py). Wire copies still count once.
 #   entertainment: 1 source, any trusted (tier<=2) OR an entertainment-only tier-3 source (never counts for news/sports)
 #   sports: 1 source, trusted (tier<=2) OR an official body/scorecard domain (sports only)
-#   nepal-news SOFT (community/culture/diaspora/events/official): 1 if that source is tier 1 or official/primary, else 2
-#   nepal-news HARD (politics/crime/disaster/accident/health/deaths or a never-auto term, or unknown class): 2, awaiting_owner
+#   nepal-news SOFT (community/culture/diaspora/events/official): 1 allowlisted source (Flow v3, was 2 without a tier-1/official one)
+#   nepal-news HARD (politics/crime/disaster/accident/health/deaths or a never-auto term, or unknown class): 1 (Flow v3, was 2), ALWAYS awaiting_owner
 source_policy:
   entertainment: {min_sources: 1}
   sports: {min_sources: 1}
   nepal_news_soft: {min_sources: 1}
-  nepal_news_hard: {min_sources: 2}
+  nepal_news_hard: {min_sources: 1}   # Flow v3: 1 source allowed, but hard news is ALWAYS awaiting_owner (never auto-published)
   hard_classes: [politics, crime, disaster, accident, health, deaths]
   soft_classes: [community, culture, diaspora, events, official]
   official_primary_sources: ["*.gov.np", uscis.gov, state.gov, np.usembassy.gov, mofa.gov.np]
@@ -153,8 +153,7 @@ source_topup: true
 # scout: minimum category-fit confidence (0-1); a topic below it is excluded from that category instead of forced in
 scout_min_category_fit: 0.6
 # after a LIVE run that posted articles, review exactly those posts at once (all checks pass -> published; doubt -> awaiting_owner;
-# failed a hard gate -> not_recommended). --no-review switches it off for one run; dry runs never chain.
-auto_review_after_post: true
+# failed a hard gate -> not_recommended). Flow v3: the review ALWAYS runs after a live run (no switch, no --no-review; also with 0 posts and after a failed run); dry runs never chain.
 # ---- topic discovery (NOT evidence): popular Nepali news sites are read only for headlines/links/tags to find what is
 # happening. Gather still needs >= min_sources allowlisted sources found through Google News; a discovery link counts as
 # evidence only when its own domain is already in source_allowlist. A failing feed is logged and never fails a run.

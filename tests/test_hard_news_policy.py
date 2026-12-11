@@ -35,8 +35,9 @@ ALLOW = sg.build_allowlist(C)
     topic("nepal-news", "accident", title="Village update"),
     topic("sports", "crime", title="Match report"),
 ])
-def test_hard_topics_need_two_sources_in_every_category(t):
-    assert sp.is_hard(C, t) and sp.required(C, t, [sp.__dict__ and {"tier": 1, "url": "https://reuters.com/a"}])[0] == 2
+def test_hard_topics_need_one_source_but_are_always_hard_in_every_category(t):
+    """Flow v3 (2026-12-11): 1 source is enough; hard stays hard (reviewer: always awaiting_owner)."""
+    assert sp.is_hard(C, t) and sp.required(C, t, [{"tier": 1, "url": "https://reuters.com/a"}])[0] == 1
 
 
 @pytest.mark.parametrize("t", [topic("sports", "other", title="Nepal beat UAE by five wickets"),
@@ -59,11 +60,11 @@ def test_new_terms_catch_english_and_devanagari():
 def test_avalanche_sports_with_one_source_is_not_gathered_and_gate_refuses():
     t = topic("sports", "other", title="Avalanche on Everest leaves climbers missing")
     out, diag = gather(t, ["https://reuters.com/a"])
-    assert out is None and diag["policy"]["required"] == 2 and diag["policy"]["hard"] is True
+    assert out and out["source_policy_applied"]["required"] == 1 and out["source_policy_applied"]["hard"] is True
     art = article_for("sports", [s_("https://reuters.com/a")], "other")
     art["topic"]["topic_class"], art["topic"]["search_query"] = "other", "Avalanche on Everest leaves climbers missing"
     p = publisher.build_payload(C, art, {}, "pending")
-    assert "< required 2" in publisher.gate_check(C, art, {"T": {"verdict": "NEW"}}, p, ALLOW, {})
+    assert publisher.gate_check(C, art, {"T": {"verdict": "NEW"}}, p, ALLOW, {}) is None      # the reviewer holds it for the owner
 
 
 def test_scout_prompt_classifies_every_category_and_reviewer_enum_has_disaster_accident():
