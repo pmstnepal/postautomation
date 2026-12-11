@@ -512,12 +512,21 @@ def topup_query(topic: Dict[str, Any], allow: Dict[str, int], max_domains: int =
     return f"{str(topic.get('topic') or topic.get('search_query'))} ({' OR '.join('site:' + d for d in doms)})"
 
 
+def optional_corroboration_blocked(reserve: int) -> bool:
+    """Optional Google News corroboration must never starve required lookups: skipped after any 429/cooldown in this run, and
+    only done while the remaining budget exceeds the number of topics that may still need a required source."""
+    st = GNEWS.stats.get(GNEWS.phase) or {}
+    if GNEWS.stopped or GNEWS.cooldown or st.get("rate_limited", 0) > 0:
+        return True
+    return GNEWS.max is not None and (GNEWS.max - GNEWS.used) <= int(reserve)
+
+
 def gather_topic(topic: Dict[str, Any], cfg: Dict[str, Any], allow: Dict[str, int],
                  fetch=fetch_html, news_search=None, stats: Optional[Dict[str, int]] = None,
                  publisher_index: Optional[PublisherIndex] = None, decode=None,
                  rejected: Optional[Counter] = None, seen: Optional[list] = None,
-                 seed: Optional[List[Dict[str, Any]]] = None, diag: Optional[Dict[str, Any]] = None
-                 ) -> Optional[Dict[str, Any]]:
+                 seed: Optional[List[Dict[str, Any]]] = None, diag: Optional[Dict[str, Any]] = None,
+                 reserve: int = 0) -> Optional[Dict[str, Any]]:
     """Return topic with `sources` (>= min_sources independent domains) or None. `diag` (optional) receives plain facts
     about why a topic fell short (usable domains, non-article pages, fetch failures, top-up)."""
     cat = topic.get("category")
@@ -613,7 +622,7 @@ def gather_topic(topic: Dict[str, Any], cfg: Dict[str, Any], allow: Dict[str, in
     collect(cands, max_fetch)
     sources = independent()
     need, rule = source_policy.required(cfg, topic, sources)
-    if sources and len(sources) >= need and len(sources) < 2 and cfg.get("optional_corroboration", True) and not topic.get("brief"):
+    if sources and len(sources) >= need and len(sources) < 2 and cfg.get("optional_corroboration", True) and not topic.get("brief")             and not optional_corroboration_blocked(reserve):
         # Flow v3: the required source(s) are in hand; Google News only OPTIONALLY adds a second source. Any failure (429, cooldown,
         # budget, no result) is recorded and never drops the topic.
         diag["corroboration"] = {"attempted": True, "added": 0}
@@ -839,7 +848,7 @@ def run(ctx) -> Dict[str, Any]:
     scout_out = ctx.read("scout")
     scout_cands = list(scout_out.get("candidates") or [])
     feed_pool = [c for c in scout_cands if str(c.get("source", "")).startswith("discovery:")] + source_feed_items(cfg)
-    for t in scout_out["topics"]:
+    for _ti, t in enumerate(scout_out["topics"]):
         if limits and n_cat[t.get("category")] >= limits.get(t.get("category"), 0) + 1:   # N + 1: one spare per category
             continue
         seen: list = []
@@ -859,7 +868,7 @@ def run(ctx) -> Dict[str, Any]:
                     if more:
                         seed += discovery_seed(dict(t, discovery_links=[more]), cfg, allow, lambda u: fetch_html(u), 1)
                 g = gather_topic(t, cfg, allow, stats=stats, publisher_index=pindex, rejected=rejected, seen=seen, diag=diag,
-                                 seed=seed or None)
+                                 seed=seed or None, reserve=len(scout_out["topics"]) - _ti - 1)
         except Exception as e:  # e.g. Google News RSS unreachable: record and move on
             msg = f"{type(e).__name__}: {redact_url(str(e))}"
             diag.setdefault("google_news", "unavailable: " + msg)

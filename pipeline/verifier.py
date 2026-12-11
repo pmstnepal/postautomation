@@ -211,6 +211,48 @@ def prune_unsupported(draft: Dict[str, Any], failing: List[Dict[str, Any]], prot
     return still, removed
 
 
+MAX_REMOVED_FRACTION_VERIFIER = 0.34
+MIN_BODY_SENTENCES = 3
+MIN_BODY_WORDS = 80
+
+
+def _body_size(html: str):
+    from .review import plain_blocks
+    n = w = 0
+    for blk in plain_blocks(html or ""):
+        for sent in re.split(r"(?<=[.!?])\s+", blk.strip()):
+            if sent.strip():
+                n += 1
+                w += len(sent.split())
+    return n, w
+
+
+def removal_cap_reason(cfg: Dict[str, Any], n0: int, w0: int, n1: int, w1: int) -> str:
+    """Total sentences removed across ALL verifier repair steps; '' when within the cap."""
+    if n1 >= n0:
+        return ""
+    frac = float(cfg.get("max_removed_fraction_verifier", MAX_REMOVED_FRACTION_VERIFIER))
+    if (n0 - n1) > frac * max(n0, 1):
+        return f"too many sentences removed by the verifier ({n0 - n1} of {n0}); post refused"
+    if n1 < min(MIN_BODY_SENTENCES, n0 - 1) or w1 < min(MIN_BODY_WORDS, 0.5 * w0):
+        return f"body too short after removals ({n1} sentences, {w1} words); post refused"
+    return ""
+
+
+def headline_hits(claim_texts: List[str], fields: List[str]) -> List[str]:
+    """Pruned claims whose key content (token overlap >= 0.6 of the claim's tokens) appears in a headline field."""
+    out = []
+    for c in claim_texts:
+        ct = _tok(c)
+        if not ct:
+            continue
+        for f in fields:
+            if f and len(ct & _tok(f)) / len(ct) >= 0.6:
+                out.append(c)
+                break
+    return out
+
+
 CONTESTED_RE = re.compile(r"contested|stated as fact|presented as fact|unattribut|not attributed|rather than attributed|near-fact|asserted as fact", re.I)
 ADVISORY_RE = re.compile(r"audience|diaspora|niche|relevan|immigration|angle|us angle", re.I)
 ATTRIBUTION_VOCAB = {"according", "to", "reports", "report", "reportedly", "reported", "said", "says", "officials", "official", "local",
@@ -281,6 +323,8 @@ def repair_pass(llm, cfg: Dict[str, Any], topic: Dict[str, Any], draft: Dict[str
         if not sent or html.count(sent) != 1:
             continue
         if act == "remove":
+            if sent in (protect or set()):
+                continue   # the lead is never removed by a repair: the claim then blocks
             new = find_remove(html, sent)
             if new is not None:
                 draft["html"] = new
@@ -423,6 +467,11 @@ def repair_unclaimed(llm, cfg: Dict[str, Any], topic: Dict[str, Any], draft: Dic
                     v = draft.get(key)
                     if isinstance(v, str) and u[5:] in v:
                         draft[key] = core_facts._replace_span(v, u[5:], exp)
+                if isinstance(draft.get("seo"), dict):
+                    for key in ("title", "description"):
+                        v = draft["seo"].get(key)
+                        if isinstance(v, str) and u[5:] in v:
+                            draft["seo"][key] = core_facts._replace_span(v, u[5:], exp)
                 repairs.append({"action": "name-variant", "before": u[5:], "after": exp})
                 unclaimed.remove(u)
     html = draft.get("html") or ""
@@ -450,6 +499,7 @@ def repair_unclaimed(llm, cfg: Dict[str, Any], topic: Dict[str, Any], draft: Dic
 
 
 def verify_article(llm, cfg: Dict[str, Any], topic: Dict[str, Any], draft: Dict[str, Any]) -> Dict[str, Any]:
+    n_sent0, n_words0 = _body_size(draft.get("html") or "")
     removed_disclaimers = remove_disclaimer_sentences(draft)
     repaired_filler = repair_filler(draft)
     tag = prompt_tag()
@@ -471,7 +521,8 @@ def verify_article(llm, cfg: Dict[str, Any], topic: Dict[str, Any], draft: Dict[
     sent_verdicts: List[Dict[str, Any]] = []
     if contested or model_unclaimed:
         uncovered = uncovered_sentences(draft) if model_unclaimed else []
-        repairs, sent_verdicts = repair_pass(llm, cfg, topic, draft, contested, uncovered)
+        _lead0 = lead_sentence(draft.get("html") or "")
+        repairs, sent_verdicts = repair_pass(llm, cfg, topic, draft, contested, uncovered, protect={_lead0} if _lead0 else None)
         if repairs:
             res = call(_verify_user(cfg, topic, draft))
             contested = [str(f) for f in res.get("flags", []) if CONTESTED_RE.search(str(f))]
@@ -479,8 +530,13 @@ def verify_article(llm, cfg: Dict[str, Any], topic: Dict[str, Any], draft: Dict[
     raw_claims = [c for c in res.get("claims", []) if isinstance(c, dict)]
     all_verified, minor, failing = aggregate_claims(raw_claims, len(draft["claims"]))
     removed: List[str] = []
+    pruned_texts: List[str] = []
     if failing:   # Flow v3: bot posts too - an unsupported claim in a body sentence (not the lead) is removed; contradicted / lead / title stay failing
+        _before, _claims0 = failing, list(draft.get("claims") or [])
         failing, removed = prune_unsupported(draft, failing, protect_lead=not original)
+        _still = {f["index"] for f in failing}
+        pruned_texts = [str(_claims0[f["index"]].get("text", "")) for f in _before
+                        if f["index"] not in _still and 0 <= f["index"] < len(_claims0) and isinstance(_claims0[f["index"]], dict)]
         all_verified = not failing and bool(draft.get("claims"))
     quality = compute_quality(res.get("scores"))
     flags = [str(f) for f in res.get("flags", [])] + minor
@@ -573,6 +629,16 @@ def verify_article(llm, cfg: Dict[str, Any], topic: Dict[str, Any], draft: Dict[
     for v_ in sent_block:
         if not any(f"claim {v_['verdict']}: {v_['sentence'][:100]}" == f for f in flags):
             flags.append(f"claim {v_['verdict']}: {v_['sentence'][:100]}")
+    # a removed/unsupported claim must not survive in the headline fields; total removals are capped
+    seo_ = draft.get("seo") if isinstance(draft.get("seo"), dict) else {}
+    head_fields = [str(draft.get("title") or ""), str(draft.get("excerpt") or ""), str(seo_.get("title") or ""), str(seo_.get("description") or "")]
+    head_hit = headline_hits(pruned_texts, head_fields)
+    if head_hit:
+        flags.append("pruned unsupported claim still stated in title/excerpt/SEO: " + head_hit[0][:100])
+    n_sent1, n_words1 = _body_size(draft.get("html") or "")
+    removal_block = removal_cap_reason(cfg, n_sent0, n_words0, n_sent1, n_words1)
+    if removal_block:
+        flags.append(removal_block)
     lead_unclaimed = [u for u in unclaimed if (u.split(" ", 1)[1] if " " in u else u) in lead_sentence(draft.get("html") or "")]
     reject = check_follow_up(res, fu) if fu else []
     if reject:
@@ -585,7 +651,8 @@ def verify_article(llm, cfg: Dict[str, Any], topic: Dict[str, Any], draft: Dict[
         "scores": res.get("scores"),
         "quality_score": quality,
         "claims_verified": all_verified and not draft.get("problems") and not unclaimed_block and not reject
-                           and not date_problems and not fact_block and not lead_unclaimed and not contested and not sent_block,
+                           and not date_problems and not fact_block and not lead_unclaimed and not contested and not sent_block
+                           and not head_hit and not removal_block,
         "single_source": single, "removed_disclaimers": removed_disclaimers, "advisory_notes": advisory, "attribution_repairs": repairs, "unclaimed_repairs": unclaimed_repairs, "date_repairs": date_repairs, "sentence_verdicts": sent_verdicts,
         "fact_findings": fact_findings,
         "date_checks": core_facts.date_check_summary(corpus, fact_findings),

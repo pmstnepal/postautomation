@@ -121,7 +121,11 @@ def find(cfg: Dict[str, Any], topic: Dict[str, Any], fetch: Callable, max_bytes:
         if why:
             skipped.append(f"{filename_of(c['src'])[:40]}: {why}")
             continue
-        h = fingerprint(img)
+        try:
+            h = fingerprint(img)
+        except Exception as e:   # an image problem drops only this image
+            skipped.append(f"{filename_of(c['src'])[:40]}: fingerprint failed ({type(e).__name__})")
+            continue
         if any(same_picture(h, o) for o in hashes):
             skipped.append(f"{filename_of(c['src'])[:40]}: duplicate of another image")
             continue

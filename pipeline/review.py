@@ -1275,7 +1275,13 @@ def _run_record(env: ReviewEnv, slug: str, ext_id: Optional[str]) -> Optional[Di
             if art is None:
                 continue
             v = art.get("verification") or {}
-            return {"slug": slug, "claims": [str(c.get("text", "")) for c in (art.get("draft") or {}).get("claims", []) if isinstance(c, dict)],
+            from . import source_policy
+            try:
+                hard = bool(source_policy.is_hard(env.cfg, art.get("topic") or {}))
+            except Exception:
+                hard = True   # cannot classify -> fail closed: the owner approves
+            return {"slug": slug, "hard_news": hard, "topic_class": (art.get("topic") or {}).get("topic_class"),
+                    "claims": [str(c.get("text", "")) for c in (art.get("draft") or {}).get("claims", []) if isinstance(c, dict)],
                     "unclaimed": list(v.get("unclaimed") or []), "verification_flags": [str(f) for f in v.get("flags") or []]}
         except (OSError, ValueError, AttributeError, TypeError):
             continue
@@ -1755,6 +1761,10 @@ def chain(cfg, target: str, ids: List[str], run_id: str) -> Dict[str, Any]:
                            "not_recommended": [], "other": []}
     rcfg = copy.deepcopy(cfg)
     rcfg["review"]["min_age_minutes"] = 0
+    # The chain runs after the pipeline, which may have spent (or exhausted) the run's LLM budget. Simplest safe option: the chain
+    # gets its OWN small fixed budget (review_chain_budget_usd, default 1.0, never above the run budget); BudgetExceeded inside the
+    # chain defers the rest (posts stay pending) and the deterministic gates never need the LLM.
+    rcfg["token_budget_usd_per_run"] = min(float(rcfg.get("token_budget_usd_per_run", 1.0)), float(rcfg.get("review_chain_budget_usd", 1.0)))
     run_dir = ROOT / "runs" / f"review_{run_id}"
     api = None
     try:
@@ -1763,12 +1773,19 @@ def chain(cfg, target: str, ids: List[str], run_id: str) -> Dict[str, Any]:
         api = build_reviewer_api(rcfg, target)
         env = ReviewEnv(rcfg, api, llm, ROOT, run_id, True, cfgmod.api_target(rcfg, target)["base_url"])
         env.media_cdn = cfgmod.api_target(rcfg, target).get("media_cdn")
+        env.skip_ids = set()
         docs = []
         if ids:   # this run's own posts first
             docs.append(run_review(env, list(ids), int(rcfg["review"]["lookback_hours"]), max(len(ids), 1), target, run_dir, True))
+            env.skip_ids = {str(i) for i in ids} | {str(a.get("id")) for a in docs[0].get("articles", [])}   # incl. deferred
         # then ALWAYS the rest of the pending queue (bot and real users' posts; already-reviewed ids are out of scope)
         qdir = run_dir / "queue" if ids else run_dir
-        docs.append(run_review(env, None, int(rcfg["review"]["lookback_hours"]), int(rcfg["review"].get("max_articles", 20)), target, qdir))
+        try:
+            docs.append(run_review(env, None, int(rcfg["review"]["lookback_hours"]), int(rcfg["review"].get("max_articles", 20)), target, qdir))
+        except ReviewLocked:
+            if not docs:
+                raise
+            out["note"] = "queue pass deferred: another review started; this run's own posts were already reviewed"
         doc = dict(docs[-1], articles=[a for d in docs for a in d.get("articles", [])],
                    _code=max(int(d.get("_code") or 0) for d in docs))
     except ReviewLocked as e:
@@ -2458,6 +2475,8 @@ def select_scope(env: ReviewEnv, lookback_hours: int, max_n: int, ids: Optional[
             if str(a.get("status", "pending")) != "pending" or dt is None:
                 continue
             aid = str(a["id"])
+            if aid in getattr(env, "skip_ids", ()):
+                continue   # handled (or deferred) by the first pass of this chain
             if aid in reviewed:
                 if flag_eligible(reviewed[aid], a, env.now):
                     picked.append((dt, aid))

@@ -334,6 +334,7 @@ def main(argv=None) -> int:
     flog = flow.FlowLog()
     start = args.stage or 1
     code = EXIT_OK
+    crash = None
     try:
         flow.check_inputs(ctx, start)
         for n in range(1, start):
@@ -384,9 +385,14 @@ def main(argv=None) -> int:
     except StageInputError as e:
         log.error("%s", e)
         code = EXIT_INPUT
+    except Exception as e:   # uncaught: the review chain and the summary still run, then the error is re-raised
+        log.exception("run crashed: %s", type(e).__name__)
+        crash, code = e, EXIT_BLOCKED
     review_block = maybe_chain_review(ctx, cfg, args, code)
     write_summary(ctx, llm, code, args.target, flog.rows, requested, brief, review_block)
     log.info("done; artifacts in %s (spent ~$%.4f)", run_dir, llm.spent)
+    if crash is not None:
+        raise crash
     return code
 
 
