@@ -18,7 +18,8 @@ from typing import Any, Callable, Dict, List, Optional
 
 from PIL import Image
 
-from . import codex_images, config as cfgmod, gallery as gallerymod, media, review, source_gatherer, source_images
+from .llm import LLM
+from . import image_relevance, codex_images, config as cfgmod, gallery as gallerymod, media, review, source_gatherer, source_images
 
 log = logging.getLogger("pipeline.reimage")
 ROOT = Path(__file__).resolve().parent.parent
@@ -80,14 +81,15 @@ def preview_one(cfg: Dict[str, Any], art: Dict[str, Any], topic: Dict[str, Any],
     return dict(meta, size=Image.open(png).size, status="preview", folder=str(folder))
 
 
-def gallery_preview(cfg: Dict[str, Any], art: Dict[str, Any], topic: Dict[str, Any], fetch_bytes: Callable, review_dir: Path, now: datetime) -> Dict[str, Any]:
+def gallery_preview(cfg: Dict[str, Any], art: Dict[str, Any], topic: Dict[str, Any], fetch_bytes: Callable, review_dir: Path, now: datetime, llm: Any = None) -> Dict[str, Any]:
     """Optional gallery from the post's footer sources (their pages are fetched by build_topic): >= gallery_min_images good extra images, else none."""
     row = {"id": art["id"], "slug": art.get("slug"), "reviewHash": art.get("reviewHash"), "title": art.get("title")}
     if str(art.get("galleryImages") or "").strip() not in ("", "[]", "null"):
         return dict(row, status="skipped: the post already has a gallery", gallery_count=0)
     notes: List[str] = []
     feat = source_images.find(cfg, topic, fetch_bytes, media.MAX_FETCH_BYTES, notes)   # what the featured image normally is -> excluded
-    found = gallerymod.find(cfg, topic, fetch_bytes, media.MAX_FETCH_BYTES, feat["image"] if feat else None, feat["image_url"] if feat else None)
+    found = gallerymod.find(cfg, topic, fetch_bytes, media.MAX_FETCH_BYTES, feat["image"] if feat else None, feat["image_url"] if feat else None,
+                          llm=llm, story=image_relevance.story_text(str(art.get("title") or ""), str(art.get("excerpt") or "")))
     items = found["items"]
     if not items:
         return dict(row, status="no gallery: " + ("; ".join(found["skipped"][-1:]) or "no extra images"), gallery_count=0, skipped=found["skipped"])
@@ -161,7 +163,7 @@ def apply_one(cfg: Dict[str, Any], api: Any, art: Dict[str, Any], row: Dict[str,
 def reimage(cfg: Dict[str, Any], api: Any, ids: List[str], apply: bool = False, include_pending: bool = False, root: Path = ROOT,
             media_cdn: Optional[str] = None, fetch_bytes: Callable = source_gatherer.fetch_bytes, fetch_page: Callable = source_gatherer.fetch_html,
             yt_key: Optional[str] = None, review_dir: Optional[Path] = None, now: Optional[datetime] = None,
-            sleep: Callable = lambda s: None, gallery: bool = False) -> List[Dict[str, Any]]:
+            sleep: Callable = lambda s: None, gallery: bool = False, llm: Any = None) -> List[Dict[str, Any]]:
     now = now or datetime.now()
     review_dir = review_dir or Path(cfg.get("image_review_dir") or codex_images.DEFAULT_REVIEW_DIR)
     hist = load_history(root)
@@ -182,7 +184,7 @@ def reimage(cfg: Dict[str, Any], api: Any, ids: List[str], apply: bool = False, 
                 continue
             topic = build_topic(cfg, art, history_for(hist, art), fetch_page)
             if gallery:
-                res = gallery_preview(cfg, art, topic, fetch_bytes, review_dir, now)
+                res = gallery_preview(cfg, art, topic, fetch_bytes, review_dir, now, llm)
                 if apply and res.get("status") == "preview":
                     res = gallery_apply(cfg, api, art, res, media_cdn, fetch_bytes, sleep)
                 rows.append(res)
@@ -231,7 +233,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         ykey = youtube_key()
     except Exception:
         ykey = None
-    rows = reimage(cfg, api, ids, apply=args.apply, include_pending=args.include_pending, media_cdn=t.get("media_cdn"), yt_key=ykey, gallery=args.gallery)
+    rows = reimage(cfg, api, ids, apply=args.apply, include_pending=args.include_pending, media_cdn=t.get("media_cdn"), yt_key=ykey, gallery=args.gallery,
+                   llm=(LLM(cfg) if args.gallery else None))
     print(table(rows))
     return EXIT_FAIL if any(str(r.get("status", "")).startswith("FAILED") for r in rows) else EXIT_OK
 

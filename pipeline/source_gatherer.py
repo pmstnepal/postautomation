@@ -15,6 +15,7 @@ import feedparser
 import requests
 from bs4 import BeautifulSoup
 
+from . import image_relevance
 from .common import (GNEWS, gnews_get, scaled_gnews_cap, strip_disclaimers, allow_key, allow_lookup, fetch_feed, host_of, is_google_news_host, redact_url,
                      registrable_domain)
 from . import relevance, source_policy, syndication
@@ -461,7 +462,8 @@ def extract_images(url: str, html: str, soup=None) -> List[Dict[str, Any]]:
             h = 0
         fig = im.find_parent("figure")
         cap = fig.find("figcaption").get_text(" ", strip=True) if fig and fig.find("figcaption") else ""
-        images.append({"src": urljoin(url, src), "alt": (im.get("alt") or "")[:200], "caption": cap[:200], "w": w, "h": h})
+        images.append({"src": urljoin(url, src), "alt": (im.get("alt") or "")[:200], "caption": cap[:200], "w": w, "h": h,
+                       "title": (im.get("title") or "")[:200], "ctx": image_relevance.ctx_of(im, root)})
         if len(images) >= 8:
             break
     return images

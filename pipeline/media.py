@@ -522,7 +522,7 @@ def process_brief_images(cfg, article, brief, api, dry_run, fetch, media_cdn, sl
     return True
 
 
-def _gallery(cfg, topic, result, api, dry_run, fetch, media_cdn, sleep, clock, feat_pil, feat_url, yt, feat_yt) -> None:
+def _gallery(cfg, topic, result, api, dry_run, fetch, media_cdn, sleep, clock, feat_pil, feat_url, yt, feat_yt, llm=None, story=None) -> None:
     """Optional gallery from already-fetched sources only (see gallery.py); never blocks, never raises."""
     def upload(im):
         data, ctype, ext = prepare_upload(im, default_fmt="JPEG")
@@ -530,7 +530,7 @@ def _gallery(cfg, topic, result, api, dry_run, fetch, media_cdn, sleep, clock, f
         ok = wait_until_ready(media_cdn, key, float(cfg["image_poll_interval_s"]), float(cfg["image_poll_timeout_s"]), fetch, sleep, clock)
         return key if ok else None
     try:
-        gallery.add(cfg, topic, result, api, dry_run, fetch, MAX_FETCH_BYTES, feat_pil, feat_url, yt, feat_yt, upload)
+        gallery.add(cfg, topic, result, api, dry_run, fetch, MAX_FETCH_BYTES, feat_pil, feat_url, yt, feat_yt, upload, llm, story)
     except Exception as e:
         result["gallery"] = {"count": 0, "credits": [], "skipped": [f"gallery error: {type(e).__name__}"], "status": "none"}
 
@@ -538,8 +538,11 @@ def _gallery(cfg, topic, result, api, dry_run, fetch, media_cdn, sleep, clock, f
 def process_article(cfg: Dict[str, Any], article: Dict[str, Any], api=None, dry_run: bool = True,
                     fetch: Callable = fetch_bytes, media_cdn: Optional[str] = None,
                     sleep: Callable = time.sleep, clock: Callable = time.monotonic, root=None, out_dir=None,
-                    yt_key: Optional[str] = None, fetch_page: Optional[Callable] = None) -> Dict[str, Any]:
+                    yt_key: Optional[str] = None, fetch_page: Optional[Callable] = None, llm=None) -> Dict[str, Any]:
     topic = article["topic"]
+    from . import image_relevance
+    _d = article.get("draft") or {}
+    story = image_relevance.story_text(str(_d.get("title") or topic.get("topic") or ""), str(_d.get("html") or _d.get("content") or ""))
     yt = None
     result: Dict[str, Any] = {"topic": topic["topic"], "imageKey": None, "image_credit": None,
                               "image_source_url": None, "image_source": "none",
@@ -740,7 +743,7 @@ def process_article(cfg: Dict[str, Any], article: Dict[str, Any], api=None, dry_
         if dry_run or api is None:
             result.update(image_source=origin, image_credit=credit, image_source_url=cand["page_url"],
                           upload="skipped (dry run)")
-            _gallery(cfg, topic, result, api, dry_run, fetch, media_cdn, sleep, clock, feat_pil, feat_url, yt, feat_yt)
+            _gallery(cfg, topic, result, api, dry_run, fetch, media_cdn, sleep, clock, feat_pil, feat_url, yt, feat_yt, llm, story)
             return result
         raw_key = api.upload_media(f"pmst-{origin}{ext}", ctype, data)
         image_key = raw_key_to_media_key(raw_key)
@@ -754,7 +757,7 @@ def process_article(cfg: Dict[str, Any], article: Dict[str, Any], api=None, dry_
             result.update(image_source="image_pending", pending_image_key=image_key)
             notes.append("image: upload is not ready on the CDN; posting without a featured image")
         if ready:
-            _gallery(cfg, topic, result, api, dry_run, fetch, media_cdn, sleep, clock, feat_pil, feat_url, yt, feat_yt)
+            _gallery(cfg, topic, result, api, dry_run, fetch, media_cdn, sleep, clock, feat_pil, feat_url, yt, feat_yt, llm, story)
     except Exception as e:  # the image is optional; never fail the article for it
         log.warning("image skipped for %r: %s", topic["topic"], e)
         result["image_error"] = str(e)
@@ -791,7 +794,7 @@ def uploadable_articles(ctx) -> List[Dict[str, Any]]:
 def run(ctx, api=None, media_cdn: Optional[str] = None, yt_key: Optional[str] = None) -> Dict[str, Any]:
     yt_embed.reset()
     codex_images.Budget.reset()
-    items = [process_article(ctx.cfg, a, api, ctx.dry_run, media_cdn=media_cdn, root=ctx.root, out_dir=ctx.run_dir / "cards", yt_key=yt_key)
+    items = [process_article(ctx.cfg, a, api, ctx.dry_run, media_cdn=media_cdn, root=ctx.root, out_dir=ctx.run_dir / "cards", yt_key=yt_key, llm=getattr(ctx, "llm", None))
              for a in uploadable_articles(ctx)]
     out = {"items": items}
     ctx.write("media", out)

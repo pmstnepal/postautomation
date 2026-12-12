@@ -15,7 +15,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from PIL import Image
 
-from . import imgguard, publisher, source_images
+from . import image_relevance, imgguard, publisher, source_images
 from .handout import DEFAULT_NAME
 from .promo import SKIP_SRC, filename_of
 
@@ -71,11 +71,12 @@ def same_picture(a: Tuple[int, int], b: Tuple[int, int]) -> bool:
 
 
 def candidates(cfg: Dict[str, Any], topic: Dict[str, Any], featured_url: Optional[str], yt: Optional[Dict[str, Any]],
-               featured_is_yt: bool = False) -> List[Dict[str, Any]]:
+               featured_is_yt: bool = False, dropped: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
     """In-article images first, then og/twitter, per source (primary first), from the ALREADY fetched pages; then the YouTube thumbnail."""
     min_w = int(setting(cfg, "gallery_min_width"))
     def key(u):   # URL dedupe ignores query/fragment (resize parameters)
         return str(u or "").split("#")[0].split("?")[0]
+    dropped = dropped if dropped is not None else []
     out, seen = [], {key(featured_url)} if featured_url else set()
     for s in topic.get("sources") or []:
         if s.get("from_brief") or not s.get("url"):
@@ -88,6 +89,10 @@ def candidates(cfg: Dict[str, Any], topic: Dict[str, Any], featured_url: Optiona
             w = int(it.get("w") or 0)
             if 0 < w < min_w:
                 continue
+            pre = image_relevance.prefilter(it)   # ads / sponsors / logos / banners: dropped before any fetch (owner 2026-12-12)
+            if pre:
+                dropped.append({"src": src, "decision": "dropped", "stage": "prefilter", "reason": pre})
+                continue
             seen.add(key(src))
             out.append(dict(it, source=s))
     if yt and yt.get("videoId") and not featured_is_yt:
@@ -96,10 +101,12 @@ def candidates(cfg: Dict[str, Any], topic: Dict[str, Any], featured_url: Optiona
 
 
 def find(cfg: Dict[str, Any], topic: Dict[str, Any], fetch: Callable, max_bytes: int, featured: Optional[Image.Image] = None,
-         featured_url: Optional[str] = None, yt: Optional[Dict[str, Any]] = None, featured_is_yt: bool = False) -> Dict[str, Any]:
+         featured_url: Optional[str] = None, yt: Optional[Dict[str, Any]] = None, featured_is_yt: bool = False,
+         llm: Any = None, story: Optional[Tuple[str, str, List[str]]] = None) -> Dict[str, Any]:
     """-> {'items': [{'image','credit','image_url'}], 'skipped': [reasons]}. Items are only returned when >= gallery_min_images are good."""
     from .media import load_image
     skipped: List[str] = []
+    records: List[Dict[str, Any]] = []
     min_w, mx, mn = int(setting(cfg, "gallery_min_width")), int(setting(cfg, "gallery_max_images")), int(setting(cfg, "gallery_min_images"))
     hashes: List[Tuple[int, int]] = []
     if featured is not None:
@@ -108,7 +115,7 @@ def find(cfg: Dict[str, Any], topic: Dict[str, Any], fetch: Callable, max_bytes:
         except Exception:
             pass
     items: List[Dict[str, Any]] = []
-    for c in candidates(cfg, topic, featured_url, yt, featured_is_yt):
+    for c in candidates(cfg, topic, featured_url, yt, featured_is_yt, records):
         if len(items) >= mx:
             break
         try:
@@ -117,9 +124,11 @@ def find(cfg: Dict[str, Any], topic: Dict[str, Any], fetch: Callable, max_bytes:
         except Exception as e:
             skipped.append(f"{filename_of(c['src'])[:40]}: {type(e).__name__}")
             continue
-        why = f"too narrow ({img.width}px)" if img.width < min_w else imgguard.low_information(img)
+        why = (f"too narrow ({img.width}px)" if img.width < min_w else None) or image_relevance.shape_reason(img.width, img.height) \
+            or imgguard.low_information(img)
         if why:
             skipped.append(f"{filename_of(c['src'])[:40]}: {why}")
+            records.append({"src": c["src"], "decision": "dropped", "stage": "prefilter", "reason": why})
             continue
         try:
             h = fingerprint(img)
@@ -128,6 +137,7 @@ def find(cfg: Dict[str, Any], topic: Dict[str, Any], fetch: Callable, max_bytes:
             continue
         if any(same_picture(h, o) for o in hashes):
             skipped.append(f"{filename_of(c['src'])[:40]}: duplicate of another image")
+            records.append({"src": c["src"], "decision": "dropped", "stage": "dup", "reason": "duplicate of another image"})
             continue
         hashes.append(h)
         if c.get("youtube"):
@@ -137,10 +147,23 @@ def find(cfg: Dict[str, Any], topic: Dict[str, Any], fetch: Callable, max_bytes:
             pub = publisher.display_name(s["url"], s.get("publisher"), cfg.get("publisher_names"))
             credit = source_images.credit_line(source_images.caption_photographer(c.get("caption"), c.get("alt")) or source_images.meta_artist(img), pub)
         items.append({"image": img, "credit": credit, "image_url": c["src"]})
+    if len(items) >= mn:   # content relation (ONE batched vision call; fail closed: error -> no gallery, the post goes on)
+        verdicts = image_relevance.verdicts_or_none(llm, cfg, story or ("", "", []), [i["image"] for i in items])
+        kept = []
+        for n, it in enumerate(items):
+            v = verdicts[n] if verdicts else None
+            ok = bool(v) and image_relevance.keep(v)
+            reason = (f"{v.get('kind')}: {v.get('reason', '')}"[:160] if v else "vision check unavailable: extra images dropped")
+            records.append({"src": it["image_url"], "decision": "kept" if ok else "dropped", "stage": "vision", "reason": reason})
+            if ok:
+                kept.append(it)
+            else:
+                skipped.append(f"{filename_of(it['image_url'])[:40]}: not related ({reason[:60]})")
+        items = kept
     if len(items) < mn:
         skipped.append(f"only {len(items)} good extra image(s) (< {mn}): no gallery")
-        return {"items": [], "skipped": skipped}
-    return {"items": items, "skipped": skipped}
+        return {"items": [], "skipped": skipped, "images": records}
+    return {"items": items, "skipped": skipped, "images": records}
 
 
 def credit_text(credits: List[str], featured_credit: Optional[str] = None) -> str:
@@ -166,7 +189,7 @@ def payload_value(keys: List[str]) -> str:
 
 def add(cfg: Dict[str, Any], topic: Dict[str, Any], result: Dict[str, Any], api: Any, dry_run: bool, fetch: Callable, max_bytes: int,
         featured: Optional[Image.Image], featured_url: Optional[str], yt: Optional[Dict[str, Any]], featured_is_yt: bool,
-        upload: Callable[[Image.Image], Optional[str]]) -> None:
+        upload: Callable[[Image.Image], Optional[str]], llm: Any = None, story: Optional[Tuple[str, str, List[str]]] = None) -> None:
     """Fill result['galleryImages'] / ['gallery_credits'] / ['gallery'] summary. Never raises."""
     info: Dict[str, Any] = {"count": 0, "credits": [], "skipped": [], "status": "none"}
     result["gallery"] = info
@@ -174,8 +197,9 @@ def add(cfg: Dict[str, Any], topic: Dict[str, Any], result: Dict[str, Any], api:
         if not enabled(cfg):
             info["skipped"].append("gallery_enabled is off")
             return
-        found = find(cfg, topic, fetch, max_bytes, featured, featured_url, yt, featured_is_yt)
+        found = find(cfg, topic, fetch, max_bytes, featured, featured_url, yt, featured_is_yt, llm, story)
         info["skipped"] = found["skipped"][:12]
+        info["images"] = found.get("images", [])
         items = found["items"]
         if not items:
             return

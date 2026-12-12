@@ -53,9 +53,24 @@ def mk(images, og=1):
 CFG = cfgmod.load_config(None, {}, env={})
 
 
-def run(t, b, calls=None, **cfg):
+class StubLLM:
+    """Vision stub: every image is a related story_photo unless a kind is scripted per call order."""
+    def __init__(self, kinds=None, fail=False):
+        self.kinds, self.fail, self.calls, self.spent = kinds, fail, [], 0.0
+
+    def call_tool(self, model, system, user, tool, desc, schema, max_tokens=0, label="", role=""):
+        if self.fail:
+            raise RuntimeError("api down")
+        n = sum(1 for b in user if b.get("type") == "image")
+        self.calls.append(n)
+        ks = self.kinds or ["story_photo"] * n
+        return {"images": [{"index": i + 1, "related": k in ("story_photo", "subject_portrait", "event_poster"), "kind": k, "reason": "stub"}
+                           for i, k in enumerate(ks[:n])]}
+
+
+def run(t, b, calls=None, llm=None, **cfg):
     c = dict(CFG, codex_images=False, **cfg)
-    return media.process_article(c, article(t, "Nepal quake damages buildings", "<p>x</p>"), None, True, fetch=fetcher(b, calls))
+    return media.process_article(c, article(t, "Nepal quake damages buildings", "<p>x</p>"), None, True, fetch=fetcher(b, calls), llm=llm or StubLLM())
 
 
 def test_gallery_from_already_fetched_images_with_credits():
@@ -114,7 +129,7 @@ def test_upload_payload_format_and_footer(monkeypatch):
     monkeypatch.setattr(media, "wait_until_ready", lambda *a, **k: True)
     t = mk([img(2, "Photo: Ram Shrestha"), img(3)])
     a = article(t, "Nepal quake damages buildings", "<p>x</p>")
-    item = media.process_article(dict(CFG, codex_images=False), a, Api(), False, fetch=fetcher(blobs(1, 2, 3)))
+    item = media.process_article(dict(CFG, codex_images=False), a, Api(), False, fetch=fetcher(blobs(1, 2, 3)), llm=StubLLM())
     assert len(item["galleryImages"]) == 2 and item["imageKey"] and item["gallery"]["status"] == "added"
     clean = publisher.prepare_media(CFG, a, item)
     assert clean["galleryImages"] == item["galleryImages"]
@@ -160,7 +175,7 @@ def rrun(tmp_path, monkeypatch, arts, page=PAGE, **kw):
     api = GApi(arts)
     c = dict(CFG, image_review_dir=str(tmp_path / "rv"), codex_images=False)
     rows = reimage.reimage(c, api, [a["id"] for a in arts], root=tmp_path, fetch_bytes=fetcher(blobs(1, 2, 3, 4)), fetch_page=lambda u: (u, page),
-                           review_dir=tmp_path / "rv", now=datetime(2026, 12, 9), gallery=True, **kw)
+                           review_dir=tmp_path / "rv", now=datetime(2026, 12, 9), gallery=True, llm=StubLLM(), **kw)
     return rows, api
 
 
@@ -192,5 +207,56 @@ def test_reimage_gallery_stops_when_article_changed(tmp_path, monkeypatch):
     c = dict(CFG, image_review_dir=str(tmp_path / "rv"), codex_images=False)
     api.edit_on_get = 2   # a human edits between the preview GET and the apply re-GET
     rows = reimage.reimage(c, api, ["p1"], apply=True, root=tmp_path, fetch_bytes=fetcher(blobs(1, 2, 3)), fetch_page=lambda u: (u, PAGE), review_dir=tmp_path / "rv",
-                           now=datetime(2026, 12, 9), gallery=True)
+                           now=datetime(2026, 12, 9), gallery=True, llm=StubLLM())
     assert "reviewHash differs" in rows[0]["status"] and not api.ops("PUT")
+
+
+# ---- relevance of extra images (owner 2026-12-12) ------------------------------------------------------------------------------------------
+
+def _recs(item):
+    return {r["src"].rsplit("/", 1)[-1]: r for r in item["gallery"].get("images", [])}
+
+
+def test_prefilter_ad_container_host_banner_and_sponsor_alt_dropped_before_fetch():
+    imgs = [dict(img(2), ctx="div ad-slot sidebar"), dict(img(3), src="https://ad.doubleclick.net/p3.jpg"),
+            dict(img(4), w=728, h=90), dict(img(5), alt="Sponsored: buy now"), img(6), img(7)]
+    calls = []
+    item = run(mk(imgs), blobs(1, 6, 7), calls, StubLLM())
+    r = _recs(item)
+    assert [r[f"p{n}.jpg"]["stage"] for n in (2, 4, 5)] == ["prefilter"] * 3 and r["p3.jpg"]["stage"] == "prefilter"
+    assert all(r[f"p{n}.jpg"]["decision"] == "dropped" for n in (2, 3, 4, 5))
+    assert item["gallery"]["count"] == 2
+
+
+def test_downloaded_banner_shape_dropped():
+    b = blobs(1, 6, 7)
+    b["https://kathmandupost.com/img/p8.jpg"] = pic(8, (728, 90))
+    b["https://kathmandupost.com/img/p9.jpg"] = pic(9, (1500, 400))
+    item = run(mk([img(8), img(9), img(6), img(7)]), b, None, StubLLM(), gallery_min_width=100)
+    r = _recs(item)
+    assert r["p8.jpg"]["decision"] == "dropped" and r["p9.jpg"]["reason"].startswith("banner")
+
+
+def test_vision_drops_advert_and_unrelated_person_keeps_story_photo_and_featured_never_sent():
+    llm = StubLLM(kinds=["story_photo", "advert_sponsor", "unrelated_person", "story_photo"])
+    item = run(mk([img(2), img(3), img(4), img(5)]), blobs(1, 2, 3, 4, 5), None, llm)
+    r = _recs(item)
+    assert [r[f"p{n}.jpg"]["decision"] for n in (2, 3, 4, 5)] == ["kept", "dropped", "dropped", "kept"]
+    assert llm.calls == [4] and item["gallery"]["count"] == 2     # ONE call, the 4 extras only (featured p1 not sent)
+    assert item["image_source"] == "source_image" and "p1.jpg" not in r
+
+
+def test_api_error_drops_gallery_and_post_continues():
+    item = run(mk([img(2), img(3), img(4)]), blobs(1, 2, 3, 4), None, StubLLM(fail=True))
+    assert item["gallery"]["count"] == 0 and item["image_source"] == "source_image" and item["gallery"]["status"] == "none"
+    assert all(r["decision"] == "dropped" for r in item["gallery"]["images"])
+
+
+def test_budget_exhausted_and_single_candidate_means_no_call():
+    from pipeline.llm import BudgetExceeded
+    class Broke(StubLLM):
+        def call_tool(self, *a, **k):
+            raise BudgetExceeded("budget")
+    assert run(mk([img(2), img(3)]), blobs(1, 2, 3), None, Broke())["gallery"]["count"] == 0
+    llm = StubLLM()
+    assert run(mk([img(2)]), blobs(1, 2), None, llm)["gallery"]["count"] == 0 and llm.calls == []

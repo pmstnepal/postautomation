@@ -2268,6 +2268,15 @@ def _act(env: ReviewEnv, art: Dict[str, Any], kind: str, rep: Dict[str, Any]) ->
         if again:
             _hold(rep, "gates failed after fix: " + "; ".join(f"{g['name']}: {g['detail']}" for g in again)[:400])
             return
+    if env.enforce:   # extra images unrelated to the story / adverts (owner 2026-12-12): removed, never a hold
+        drops = image_relevance_scan(env, cur, kind, rep)
+        if drops:
+            after_img = apply_image_drops(env, cur, rep, drops)
+            if after_img is None:
+                _hold(rep, "deferred: article could not be read after the extra-image removal", record=False)
+                rep["deferred"] = True
+                return
+            cur = after_img
     if kind == "bot" and env.enforce and ((rep.get("image_plan") or {}).get("action") in ("replace", "credit") or gallery_dupes(cur)[1]):
         cur = _apply_optional_image(env, cur, rep)
         if cur is None:
@@ -2314,6 +2323,130 @@ def _act(env: ReviewEnv, art: Dict[str, Any], kind: str, rep: Dict[str, Any]) ->
     rep["actions"].append({"op": "PATCH", "http": 200, "status": "published"})
     rep["published"] = True
     record_review(env, art["id"], rep)   # counts toward the cap at once
+
+
+def image_relevance_scan(env: "ReviewEnv", cur: Dict[str, Any], kind: str, rep: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Extra images only (gallery + body <img>; NEVER the featured image): pre-filter + ONE vision call. Returns the removals to apply
+    [{where: gallery|body, key|el, stage, reason}]. Bot posts: every unrelated/ad image. Users' posts: only CLEAR cases (ad pre-filter hit,
+    or vision advert_sponsor/logo_graphic); anything doubtful is a note. Never raises, never holds; an API error removes nothing."""
+    from bs4 import BeautifulSoup
+    from . import image_relevance as ir
+    from .media import load_image
+    info = rep.setdefault("image_relevance", {"images": [], "removed": []})
+    drops: List[Dict[str, Any]] = []
+    try:
+        feat = str(cur.get("imageKey") or "")
+        content = cur.get("content") or ""
+        soup = BeautifulSoup(content, "lxml")
+        cands: List[Dict[str, Any]] = []
+        for im in soup.find_all("img"):
+            if im.find_parent(class_="pmst-sources"):
+                continue
+            src = str(im.get("src") or im.get("data-src") or "")
+            if not src.startswith("http") or (feat and feat in src):
+                continue
+            fig = im.find_parent("figure")
+            cap = fig.find("figcaption").get_text(" ", strip=True) if fig is not None and fig.find("figcaption") else ""
+            def _int(v):
+                try:
+                    return int(str(v or "0").strip("px") or 0)
+                except ValueError:
+                    return 0
+            el = fig if fig is not None else im
+            cands.append({"where": "body", "src": src, "alt": im.get("alt") or "", "caption": cap, "title": im.get("title") or "",
+                          "ctx": ir.ctx_of(im), "w": _int(im.get("width")), "h": _int(im.get("height")), "el": str(el), "url": src})
+        cdn = (env.media_cdn or "").rstrip("/")
+        for k in gallery_keys(cur):
+            if k != feat and cdn:
+                cands.append({"where": "gallery", "src": f"{cdn}/{k}/thumb.webp", "key": k, "url": f"{cdn}/{k}/thumb.webp"})
+        story = ir.story_text(cur.get("title") or "", cur.get("excerpt") or "")
+        survivors: List[Dict[str, Any]] = []
+        for c in cands:
+            why, clear = ir.prefilter_clear(c) if c["where"] == "body" else (None, False)
+            if why:
+                _rel_decide(info, drops, c, kind, "prefilter", why, clear)
+                continue
+            try:
+                data, _ct = env.fetch_bytes(c["url"], 8_000_000)
+                c["image"] = load_image(data)
+            except Exception:
+                continue   # an image problem never blocks: left untouched
+            why = ir.shape_reason(c["image"].width, c["image"].height)
+            if why:
+                _rel_decide(info, drops, c, kind, "prefilter", why, why.startswith("known ad size"))
+            else:
+                survivors.append(c)
+        survivors = survivors[:ir.MAX_VISION]
+        if survivors:
+            vs = ir.verdicts_or_none(env.llm, env.cfg, story, [c["image"] for c in survivors])
+            if vs is None:
+                info["note"] = "vision check unavailable: no extra image removed"
+            else:
+                for c, v in zip(survivors, vs):
+                    label = f"{v.get('kind')}: {v.get('reason', '')}"[:160]
+                    if ir.keep(v):
+                        info["images"].append({"src": redact_url(c["url"]), "decision": "kept", "stage": "vision", "reason": label})
+                    else:
+                        _rel_decide(info, drops, c, kind, "vision", label, ir.clear_issue(v))
+    except Exception as e:   # images never block
+        info["note"] = f"image relevance check skipped ({type(e).__name__})"
+    rep.setdefault("image_notes", []).extend(info.get("notes", []))
+    return drops
+
+
+def _rel_decide(info, drops, c, kind, stage, reason, clear) -> None:
+    removed = kind == "bot" or clear
+    info["images"].append({"src": redact_url(c["url"]), "decision": "dropped" if removed else "kept (doubtful: note only)", "stage": stage,
+                           "reason": reason})
+    if removed:
+        drops.append(dict(c, stage=stage, reason=reason))
+        info["removed"].append({"where": c["where"], "src": redact_url(c["url"]), "stage": stage, "reason": reason})
+    else:
+        rep_note = f"{c['where']} image may be unrelated/an ad ({reason[:100]}); not edited (user's post)"
+        info.setdefault("notes", []).append(rep_note)
+
+
+def apply_image_drops(env: "ReviewEnv", cur: Dict[str, Any], rep: Dict[str, Any], drops: List[Dict[str, Any]]):
+    """PUT only content (matching <figure>/<img> removed) and galleryImages. Returns the re-read article, `cur` if nothing was changed, or
+    None when the article cannot be read afterwards (caller defers)."""
+    notes = rep.setdefault("image_notes", [])
+    content = cur.get("content") or ""
+    for d in drops:
+        if d["where"] == "body":
+            n0 = len(content)
+            for src in {d["url"], d["url"].replace("&", "&amp;")}:
+                q = re.escape(src)
+                fig = re.compile(rf"<figure[\s>](?:(?!</figure>).)*?<img\s[^>]*src=[\"']{q}[\"'].*?</figure>", re.S | re.I)
+                content = fig.sub("", content, count=1) if fig.search(content) else re.sub(rf"<img\s[^>]*src=[\"']{q}[\"'][^>]*>", "", content, count=1, flags=re.I)
+            if len(content) == n0:
+                notes.append("image: a body image could not be removed cleanly; left as is")
+    keys = [k for k in gallery_keys(cur) if k not in {d.get("key") for d in drops if d["where"] == "gallery"}]
+    body = {"title": cur["title"], "slug": cur["slug"], "content": content}
+    if len(keys) != len(gallery_keys(cur)):
+        body["galleryImages"] = json.dumps(keys)
+    if content == (cur.get("content") or "") and "galleryImages" not in body:
+        return cur
+    try:
+        fresh = env.api.get_article_by_id(cur["id"])
+        if fresh.get("reviewHash") != cur.get("reviewHash") or fresh.get("status") != "pending":
+            return cur
+        rep["write_attempted"] = True
+        env.api.put_article(cur["id"], body)
+    except Exception as e:
+        notes.append(f"image: removal PUT failed ({type(e).__name__})")
+    for _ in range(3):
+        try:
+            after = env.api.get_article_by_id(cur["id"])
+            break
+        except WRITE_ERRORS:
+            continue
+    else:
+        return None
+    if any(after.get(k) != cur.get(k) for k in ("title", "slug", "excerpt", "seoTitle", "seoDescription", "seoFocusKeyword", "tags", "status")):
+        return cur
+    if after.get("reviewHash") != cur.get("reviewHash"):
+        notes.append(f"image: {len(drops)} unrelated/ad extra image(s) removed")
+    return after
 
 
 def _apply_optional_image(env, cur, rep):
